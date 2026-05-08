@@ -3,26 +3,23 @@ import os
 
 import aws_cdk as cdk
 
-from osint.osint_stack import OsintStack
-
+from osint.osint_oidc import OsintOidc
 
 app = cdk.App()
-OsintStack(app, "OsintStack",
-    # If you don't specify 'env', this stack will be environment-agnostic.
-    # Account/Region-dependent features and context lookups will not work,
-    # but a single synthesized template can be deployed anywhere.
 
-    # Uncomment the next line to specialize this stack for the AWS Account
-    # and Region that are implied by the current CLI configuration.
-
-    #env=cdk.Environment(account=os.getenv('CDK_DEFAULT_ACCOUNT'), region=os.getenv('CDK_DEFAULT_REGION')),
-
-    # Uncomment the next line if you know exactly what Account and Region you
-    # want to deploy the stack to. */
-
-    #env=cdk.Environment(account='123456789012', region='us-east-1'),
-
-    # For more information, see https://docs.aws.amazon.com/cdk/latest/guide/environments.html
+OsintOidc(
+    app, "OsintOidc",
+    env = cdk.Environment(
+        account = os.getenv('CDK_DEFAULT_ACCOUNT'),
+        region = 'us-east-2'
+    ),
+    synthesizer = cdk.DefaultStackSynthesizer(
+        qualifier = 'lukach'
     )
+)
+
+cdk.Tags.of(app).add('Alias','osint')
+cdk.Tags.of(app).add('GitHub','https://github.com/4n6ir/dev.osint.4n6ir.com')
+cdk.Tags.of(app).add('Org','4n6ir.com')
 
 app.synth()
