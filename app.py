@@ -3,6 +3,7 @@ import os
 
 import aws_cdk as cdk
 
+from config import Config
 from osint.osint_dns import OsintDns
 from osint.osint_idp import OsintIdp
 from osint.osint_oidc import OsintOidc
@@ -13,10 +14,10 @@ dns_stack = OsintDns(
     app, 'OsintDns',
     env = cdk.Environment(
         account = os.getenv('CDK_DEFAULT_ACCOUNT'),
-        region = 'us-east-1'
+        region = Config.DNS_REGION
     ),
     synthesizer = cdk.DefaultStackSynthesizer(
-        qualifier = 'lukach'
+        qualifier = Config.CDK_QUALIFIER
     )
 )
 
@@ -24,10 +25,10 @@ idp_stack = OsintIdp(
     app, 'OsintIdp',
     env = cdk.Environment(
         account = os.getenv('CDK_DEFAULT_ACCOUNT'),
-        region = 'us-east-2'
+        region = Config.IDP_REGION
     ),
     synthesizer = cdk.DefaultStackSynthesizer(
-        qualifier = 'lukach'
+        qualifier = Config.CDK_QUALIFIER
     )
 )
 
@@ -37,15 +38,15 @@ OsintOidc(
     app, 'OsintOidc',
     env = cdk.Environment(
         account = os.getenv('CDK_DEFAULT_ACCOUNT'),
-        region = 'us-east-2'
+        region = Config.OIDC_REGION
     ),
     synthesizer = cdk.DefaultStackSynthesizer(
-        qualifier = 'lukach'
+        qualifier = Config.CDK_QUALIFIER
     )
 )
 
-cdk.Tags.of(app).add('Alias','osint')
-cdk.Tags.of(app).add('GitHub','https://github.com/4n6ir/dev.osint.4n6ir.com')
-cdk.Tags.of(app).add('Org','4n6ir.com')
+cdk.Tags.of(app).add('Alias', Config.ALIAS)
+cdk.Tags.of(app).add('GitHub', Config.GITHUB_URL)
+cdk.Tags.of(app).add('Org', Config.ORGANIZATION)
 
 app.synth()

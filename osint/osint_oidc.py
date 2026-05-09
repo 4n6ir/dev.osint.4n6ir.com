@@ -4,6 +4,7 @@ from aws_cdk import (
 )
 
 from constructs import Construct
+from config import Config
 
 class OsintOidc(Stack):
 
@@ -27,7 +28,7 @@ class OsintOidc(Stack):
             assumed_by = _iam.WebIdentityPrincipal(provider.open_id_connect_provider_arn).with_conditions(
                 {
                     "StringLike": {
-                        "token.actions.githubusercontent.com:sub": "repo:jblukach/dev.osint.4n6ir.com:*"
+                        "token.actions.githubusercontent.com:sub": f"repo:{Config.GITHUB_OWNER}/{Config.GITHUB_REPO}:*"
                     }
                 }
             )

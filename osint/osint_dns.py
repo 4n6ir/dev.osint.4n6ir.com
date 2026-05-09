@@ -9,6 +9,7 @@ from aws_cdk import (
 )
 
 from constructs import Construct
+from config import Config
 
 class OsintDns(Stack):
 
@@ -43,15 +44,15 @@ class OsintDns(Stack):
 
         logs = _logs.LogGroup(
             self, 'logs',
-            log_group_name = '/aws/route53/osint',
+            log_group_name = Config.ROUTE53_LOGS_GROUP,
             retention = _logs.RetentionDays.THIRTEEN_MONTHS,
             removal_policy = RemovalPolicy.DESTROY
         )
 
         hostzone = _route53.PublicHostedZone(
             self, 'hostzone', 
-            zone_name = 'dev.osint.4n6ir.com',
-            comment = 'dev.osint.4n6ir.com',
+            zone_name = Config.DOMAIN,
+            comment = Config.DOMAIN,
             query_logs_log_group_arn = logs.log_group_arn
         )
 
@@ -59,32 +60,32 @@ class OsintDns(Stack):
         apex = _route53.ARecord(
             self, 'apex',
             zone = hostzone,
-            target = _route53.RecordTarget.from_ip_addresses('8.8.8.8')
+            target = _route53.RecordTarget.from_ip_addresses(Config.ROUTE53_APEX_IP)
         )
 
     ### ACM CERTIFICATE ###
 
         acm = _acm.DnsValidatedCertificate(
             self, 'acm',
-            domain_name = 'hello.dev.osint.4n6ir.com',
+            domain_name = Config.SUBDOMAIN,
             hosted_zone = hostzone,
-            region = 'us-east-1'
+            region = Config.DNS_REGION
         )
 
     ### PARAMETER ###
 
         parameter = _ssm.StringParameter(
             self, 'parameter',
-            description = 'dev.osint.4n6ir.com',
-            parameter_name = '/route53/osint',
+            description = Config.DOMAIN,
+            parameter_name = Config.ROUTE53_PARAM,
             string_value = hostzone.hosted_zone_id,
             tier = _ssm.ParameterTier.STANDARD
         )
 
         acmparameter = _ssm.StringParameter(
             self, 'acmparameter',
-            description = 'dev.osint.4n6ir.com',
-            parameter_name = '/acm/osint',
+            description = Config.DOMAIN,
+            parameter_name = Config.ACM_PARAM,
             string_value = acm.certificate_arn,
             tier = _ssm.ParameterTier.STANDARD
         )

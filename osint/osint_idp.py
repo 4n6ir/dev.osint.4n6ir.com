@@ -19,6 +19,7 @@ from aws_cdk import (
 )
 
 from constructs import Construct
+from config import Config
 
 class OsintIdp(Stack):
 
@@ -36,7 +37,7 @@ class OsintIdp(Stack):
 
         bucket = _s3.Bucket.from_bucket_name(
             self, 'bucket',
-            bucket_name = 'packages-use2-lukach-io'
+            bucket_name = Config.PACKAGES_BUCKET
         )
 
     ### LAMBDA LAYER ###
@@ -66,10 +67,10 @@ class OsintIdp(Stack):
                 service = 'SSM',
                 action = 'getParameter',
                 parameters = {
-                    'Name': '/route53/osint'
+                    'Name': Config.ROUTE53_PARAM
                 },
-                region = 'us-east-1',
-                physical_resource_id = _cr.PhysicalResourceId.of('/route53/osint')
+                region = Config.DNS_REGION,
+                physical_resource_id = _cr.PhysicalResourceId.of(Config.ROUTE53_PARAM)
             ),
             policy = _cr.AwsCustomResourcePolicy.from_statements([
                 _iam.PolicyStatement(
@@ -77,7 +78,7 @@ class OsintIdp(Stack):
                         'ssm:GetParameter'
                     ],
                     resources = [
-                        'arn:aws:ssm:us-east-1:'+str(account)+':parameter/route53/osint'
+                        'arn:aws:ssm:'+Config.DNS_REGION+':'+str(account)+':parameter'+Config.ROUTE53_PARAM
                     ]
                 )
             ])
@@ -86,7 +87,7 @@ class OsintIdp(Stack):
         hostedzone = _route53.HostedZone.from_hosted_zone_attributes(
             self, 'hostedzone',
             hosted_zone_id = hostzone.get_response_field('Parameter.Value'),
-            zone_name = 'dev.osint.4n6ir.com'
+            zone_name = Config.DOMAIN
         )
 
     ### ACM CERTIFICATE ###
@@ -97,10 +98,10 @@ class OsintIdp(Stack):
                 service = 'SSM',
                 action = 'getParameter',
                 parameters = {
-                    'Name': '/acm/osint'
+                    'Name': Config.ACM_PARAM
                 },
-                region = 'us-east-1',
-                physical_resource_id = _cr.PhysicalResourceId.of('/acm/osint')
+                region = Config.DNS_REGION,
+                physical_resource_id = _cr.PhysicalResourceId.of(Config.ACM_PARAM)
             ),
             policy = _cr.AwsCustomResourcePolicy.from_statements([
                 _iam.PolicyStatement(
@@ -108,7 +109,7 @@ class OsintIdp(Stack):
                         'ssm:GetParameter'
                     ],
                     resources = [
-                        'arn:aws:ssm:us-east-1:'+str(account)+':parameter/acm/osint'
+                        'arn:aws:ssm:'+Config.DNS_REGION+':'+str(account)+':parameter'+Config.ACM_PARAM
                     ]
                 )
             ])
@@ -123,7 +124,7 @@ class OsintIdp(Stack):
 
         userpool = _cognito.UserPool(
             self, 'userpool',
-            user_pool_name = 'osint',
+            user_pool_name = Config.COGNITO_USER_POOL_NAME,
             deletion_protection = True,
             removal_policy = RemovalPolicy.RETAIN,
             feature_plan = _cognito.FeaturePlan.ESSENTIALS,
@@ -132,7 +133,7 @@ class OsintIdp(Stack):
                 email = True
             ),
             email = _cognito.UserPoolEmail.with_ses(
-                from_email = 'hello@4n6ir.com'
+                from_email = Config.COGNITO_FROM_EMAIL
             ),
             sign_in_case_sensitive = False,
             sign_in_policy = _cognito.SignInPolicy(
@@ -159,19 +160,19 @@ class OsintIdp(Stack):
 
         appclient = userpool.add_client(
             'appclient',
-            user_pool_client_name = 'osint',
+            user_pool_client_name = Config.COGNITO_APP_CLIENT_NAME,
             prevent_user_existence_errors = True,
             auth_flows = _cognito.AuthFlow(
                 user = True,
                 user_srp = True
             ),
             o_auth = _cognito.OAuthSettings(
-                default_redirect_uri = 'https://dev.osint.4n6ir.com/auth',
+                default_redirect_uri = Config.COGNITO_REDIRECT_URI,
                 callback_urls = [
-                    'https://dev.osint.4n6ir.com/auth'
+                    Config.COGNITO_REDIRECT_URI
                 ],
                 logout_urls = [
-                    'https://dev.osint.4n6ir.com/auth'
+                    Config.COGNITO_REDIRECT_URI
                 ],
                 flows = _cognito.OAuthFlows(
                     authorization_code_grant = True
@@ -363,7 +364,7 @@ class OsintIdp(Stack):
         domain = userpool.add_domain(
             'domain',
             custom_domain = _cognito.CustomDomainOptions(
-                domain_name = 'hello.dev.osint.4n6ir.com',
+                domain_name = Config.SUBDOMAIN,
                 certificate = acm
             ),
             managed_login_version = _cognito.ManagedLoginVersion.NEWER_MANAGED_LOGIN
@@ -374,7 +375,7 @@ class OsintIdp(Stack):
         cognitofour = _route53.ARecord(
             self, 'cognitofour',
             zone = hostedzone,
-            record_name = 'hello.dev.osint.4n6ir.com',
+            record_name = Config.SUBDOMAIN,
             target = _route53.RecordTarget.from_alias(
                 _r53targets.UserPoolDomainTarget(domain)
             )
@@ -383,33 +384,10 @@ class OsintIdp(Stack):
         cognitofsix = _route53.AaaaRecord(
             self, 'cognitofsix',
             zone = hostedzone,
-            record_name = 'hello.dev.osint.4n6ir.com',
+            record_name = Config.SUBDOMAIN,
             target = _route53.RecordTarget.from_alias(
                 _r53targets.UserPoolDomainTarget(domain)
             )
-        )
-
-    ### COGNITO LOGS ###
-
-        authenticationlogs = _logs.LogGroup(
-            self, 'authenticationlogs',
-            log_group_name = '/aws/cognito/osit/authentication',
-            retention = _logs.RetentionDays.THIRTEEN_MONTHS,
-            removal_policy = RemovalPolicy.DESTROY
-        )
-
-        authenticationlogsdelivery = _cognito.CfnLogDeliveryConfiguration(
-            self, 'authenticationlogsdelivery',
-            user_pool_id = userpool.user_pool_id,
-            log_configurations = [
-                _cognito.CfnLogDeliveryConfiguration.LogConfigurationProperty(
-                    cloud_watch_logs_configuration = _cognito.CfnLogDeliveryConfiguration.CloudWatchLogsConfigurationProperty(
-                        log_group_arn = 'arn:aws:logs:'+region+':'+account+':log-group:/aws/cognito/osit/authentication'
-                    ),
-                    event_source = 'userAuthEvents',
-                    log_level = 'INFO'
-                )
-            ]
         )
 
     ### SECRET MANAGER ###
