@@ -4,11 +4,12 @@ import os
 import aws_cdk as cdk
 
 from osint.osint_dns import OsintDns
+from osint.osint_idp import OsintIdp
 from osint.osint_oidc import OsintOidc
 
 app = cdk.App()
 
-OsintDns(
+dns_stack = OsintDns(
     app, 'OsintDns',
     env = cdk.Environment(
         account = os.getenv('CDK_DEFAULT_ACCOUNT'),
@@ -18,6 +19,19 @@ OsintDns(
         qualifier = 'lukach'
     )
 )
+
+idp_stack = OsintIdp(
+    app, 'OsintIdp',
+    env = cdk.Environment(
+        account = os.getenv('CDK_DEFAULT_ACCOUNT'),
+        region = 'us-east-2'
+    ),
+    synthesizer = cdk.DefaultStackSynthesizer(
+        qualifier = 'lukach'
+    )
+)
+
+idp_stack.add_dependency(dns_stack)
 
 OsintOidc(
     app, 'OsintOidc',
