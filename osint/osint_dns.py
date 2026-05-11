@@ -65,11 +65,10 @@ class OsintDns(Stack):
 
     ### ACM CERTIFICATE ###
 
-        acm = _acm.DnsValidatedCertificate(
+        acm = _acm.Certificate(
             self, 'acm',
             domain_name = Config.SUBDOMAIN,
-            hosted_zone = hostzone,
-            region = Config.DNS_REGION
+            validation = _acm.CertificateValidation.from_dns(hostzone)
         )
 
     ### PARAMETER ###
