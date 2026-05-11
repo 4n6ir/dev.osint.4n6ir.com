@@ -34,7 +34,7 @@ class OsintDns(Stack):
             ]
         )
 
-        resourcepolicy = _logs.ResourcePolicy(
+        self.resourcepolicy = _logs.ResourcePolicy(
             self, 'resourcepolicy',
             policy_statements = [
                 policy_statement
@@ -57,7 +57,7 @@ class OsintDns(Stack):
         )
 
         # Cognito custom domains require the parent domain to resolve via an A record.
-        apex = _route53.ARecord(
+        self.apex = _route53.ARecord(
             self, 'apex',
             zone = hostzone,
             target = _route53.RecordTarget.from_ip_addresses(Config.ROUTE53_APEX_IP)
@@ -74,7 +74,7 @@ class OsintDns(Stack):
 
     ### PARAMETER ###
 
-        parameter = _ssm.StringParameter(
+        self.parameter = _ssm.StringParameter(
             self, 'parameter',
             description = Config.DOMAIN,
             parameter_name = Config.ROUTE53_PARAM,
@@ -82,7 +82,7 @@ class OsintDns(Stack):
             tier = _ssm.ParameterTier.STANDARD
         )
 
-        acmparameter = _ssm.StringParameter(
+        self.acmparameter = _ssm.StringParameter(
             self, 'acmparameter',
             description = Config.DOMAIN,
             parameter_name = Config.ACM_PARAM,

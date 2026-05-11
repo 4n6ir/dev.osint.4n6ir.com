@@ -4,9 +4,13 @@ import os
 import aws_cdk as cdk
 
 from config import Config
+from osint.osint_db import OsintDb
 from osint.osint_dns import OsintDns
+from osint.osint_download import OsintDownload
 from osint.osint_idp import OsintIdp
+from osint.osint_layers import OsintLayers
 from osint.osint_oidc import OsintOidc
+from osint.osint_s3 import OsintS3
 
 app = cdk.App()
 
@@ -21,8 +25,20 @@ dns_stack = OsintDns(
     )
 )
 
+layers_stack = OsintLayers(
+    app, 'OsintLayers',
+    env = cdk.Environment(
+        account = os.getenv('CDK_DEFAULT_ACCOUNT'),
+        region = Config.IDP_REGION
+    ),
+    synthesizer = cdk.DefaultStackSynthesizer(
+        qualifier = Config.CDK_QUALIFIER
+    )
+)
+
 idp_stack = OsintIdp(
     app, 'OsintIdp',
+    requests_layer = layers_stack.requests,
     env = cdk.Environment(
         account = os.getenv('CDK_DEFAULT_ACCOUNT'),
         region = Config.IDP_REGION
@@ -33,6 +49,44 @@ idp_stack = OsintIdp(
 )
 
 idp_stack.add_dependency(dns_stack)
+idp_stack.add_dependency(layers_stack)
+
+OsintDb(
+    app, 'OsintDb',
+    env = cdk.Environment(
+        account = os.getenv('CDK_DEFAULT_ACCOUNT'),
+        region = Config.IDP_REGION
+    ),
+    synthesizer = cdk.DefaultStackSynthesizer(
+        qualifier = Config.CDK_QUALIFIER
+    )
+)
+
+s3_stack = OsintS3(
+    app, 'OsintS3',
+    env = cdk.Environment(
+        account = os.getenv('CDK_DEFAULT_ACCOUNT'),
+        region = Config.IDP_REGION
+    ),
+    synthesizer = cdk.DefaultStackSynthesizer(
+        qualifier = Config.CDK_QUALIFIER
+    )
+)
+
+download_stack = OsintDownload(
+    app, 'OsintDownload',
+    requests_layer = layers_stack.requests,
+    env = cdk.Environment(
+        account = os.getenv('CDK_DEFAULT_ACCOUNT'),
+        region = Config.IDP_REGION
+    ),
+    synthesizer = cdk.DefaultStackSynthesizer(
+        qualifier = Config.CDK_QUALIFIER
+    )
+)
+
+download_stack.add_dependency(layers_stack)
+download_stack.add_dependency(s3_stack)
 
 OsintOidc(
     app, 'OsintOidc',

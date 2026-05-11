@@ -1,5 +1,3 @@
-import datetime
-
 from aws_cdk import (
     Duration,
     RemovalPolicy,
@@ -13,7 +11,6 @@ from aws_cdk import (
     aws_logs as _logs,
     aws_route53 as _route53,
     aws_route53_targets as _r53targets,
-    aws_s3 as _s3,
     aws_secretsmanager as _secrets,
     aws_ssm as _ssm
 )
@@ -23,41 +20,10 @@ from config import Config
 
 class OsintIdp(Stack):
 
-    def __init__(self, scope: Construct, construct_id: str, **kwargs) -> None:
+    def __init__(self, scope: Construct, construct_id: str, requests_layer: _lambda.ILayerVersion, **kwargs) -> None:
         super().__init__(scope, construct_id, **kwargs)
 
         account = Stack.of(self).account
-        region = Stack.of(self).region
-
-        year = datetime.datetime.now().strftime('%Y')
-        month = datetime.datetime.now().strftime('%m')
-        day = datetime.datetime.now().strftime('%d')
-
-    ### S3 BUCKETS ###
-
-        bucket = _s3.Bucket.from_bucket_name(
-            self, 'bucket',
-            bucket_name = Config.PACKAGES_BUCKET
-        )
-
-    ### LAMBDA LAYER ###
-
-        requests = _lambda.LayerVersion(
-            self, 'requests',
-            layer_version_name = 'requests',
-            description = str(year)+'-'+str(month)+'-'+str(day)+' deployment',
-            code = _lambda.Code.from_bucket(
-                bucket = bucket,
-                key = 'requests.zip'
-            ),
-            compatible_architectures = [
-                _lambda.Architecture.ARM_64
-            ],
-            compatible_runtimes = [
-                _lambda.Runtime.PYTHON_3_13
-            ],
-            removal_policy = RemovalPolicy.DESTROY
-        )
 
     ### HOSTZONE ###
 
@@ -350,7 +316,7 @@ class OsintIdp(Stack):
             }
         }
 
-        branding = _cognito.CfnManagedLoginBranding(
+        self.branding = _cognito.CfnManagedLoginBranding(
             self, 'branding',
             user_pool_id = userpool.user_pool_id,
             client_id = appclient.user_pool_client_id,
@@ -372,7 +338,7 @@ class OsintIdp(Stack):
 
     ### COGNITO DNS ###
 
-        cognitofour = _route53.ARecord(
+        self.cognitofour = _route53.ARecord(
             self, 'cognitofour',
             zone = hostedzone,
             record_name = Config.SUBDOMAIN,
@@ -381,7 +347,7 @@ class OsintIdp(Stack):
             )
         )
 
-        cognitofsix = _route53.AaaaRecord(
+        self.cognitofsix = _route53.AaaaRecord(
             self, 'cognitofsix',
             zone = hostedzone,
             record_name = Config.SUBDOMAIN,
@@ -444,11 +410,11 @@ class OsintIdp(Stack):
             memory_size = 256,
             role = role,
             layers = [
-                requests
+                requests_layer
             ]
         )
 
-        authlogs = _logs.LogGroup(
+        self.authlogs = _logs.LogGroup(
             self, 'authlogs',
             log_group_name = '/aws/lambda/'+auth.function_name,
             retention = _logs.RetentionDays.ONE_WEEK,
@@ -471,7 +437,7 @@ class OsintIdp(Stack):
             role = role
         )
 
-        rootlogs = _logs.LogGroup(
+        self.rootlogs = _logs.LogGroup(
             self, 'rootlogs',
             log_group_name = '/aws/lambda/'+root.function_name,
             retention = _logs.RetentionDays.ONE_WEEK,

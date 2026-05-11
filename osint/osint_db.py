@@ -1,0 +1,43 @@
+from aws_cdk import (
+    RemovalPolicy,
+    Stack,
+    aws_dynamodb as _dynamodb,
+)
+
+from constructs import Construct
+
+
+class OsintDb(Stack):
+
+    def __init__(self, scope: Construct, construct_id: str, **kwargs) -> None:
+        super().__init__(scope, construct_id, **kwargs)
+
+        for namespace in [
+            'dailyremove',
+            'dailyupdate',
+            'malware',
+            'monthlyremove',
+            'monthlyupdate',
+            'weeklyremove',
+            'weeklyupdate',
+        ]:
+            _dynamodb.TableV2(
+                self,
+                namespace,
+                table_name=f'{namespace}',
+                partition_key={
+                    'name': 'pk',
+                    'type': _dynamodb.AttributeType.STRING,
+                },
+                sort_key={
+                    'name': 'sk',
+                    'type': _dynamodb.AttributeType.STRING,
+                },
+                billing=_dynamodb.Billing.on_demand(),
+                removal_policy=RemovalPolicy.DESTROY,
+                point_in_time_recovery_specification=_dynamodb.PointInTimeRecoverySpecification(
+                    point_in_time_recovery_enabled=True,
+                ),
+                deletion_protection=False,
+                time_to_live_attribute='ttl',
+            )
