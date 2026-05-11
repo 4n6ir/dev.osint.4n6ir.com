@@ -11,6 +11,7 @@ from osint.osint_idp import OsintIdp
 from osint.osint_layers import OsintLayers
 from osint.osint_oidc import OsintOidc
 from osint.osint_s3 import OsintS3
+from osint.osint_vpc import OsintVpc
 
 app = cdk.App()
 
@@ -64,6 +65,17 @@ OsintDb(
 
 s3_stack = OsintS3(
     app, 'OsintS3',
+    env = cdk.Environment(
+        account = os.getenv('CDK_DEFAULT_ACCOUNT'),
+        region = Config.IDP_REGION
+    ),
+    synthesizer = cdk.DefaultStackSynthesizer(
+        qualifier = Config.CDK_QUALIFIER
+    )
+)
+
+OsintVpc(
+    app, 'OsintVpc',
     env = cdk.Environment(
         account = os.getenv('CDK_DEFAULT_ACCOUNT'),
         region = Config.IDP_REGION
