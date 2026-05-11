@@ -1,9 +1,13 @@
 import json
+import logging
 import os
 import sqlite3
 from urllib.parse import unquote_plus
 
 import s3fs
+
+
+logger = logging.getLogger(__name__)
 
 
 def _normalize_domain(value: str) -> str:
@@ -19,13 +23,32 @@ def _extract_sld_tld(domain: str) -> tuple[str, str]:
     return '', ''
 
 
+def _flush_rows(db: sqlite3.Connection, rows: list[tuple[str, str, str]]) -> None:
+    if not rows:
+        return
+    db.executemany(
+        'INSERT OR IGNORE INTO domains (domain, sld, tld) VALUES (?, ?, ?)',
+        rows,
+    )
+    rows.clear()
+
+
+def _upload_sqlite_to_s3(s3_fs: s3fs.S3FileSystem, sqlite_path: str, sqlite_uri: str) -> None:
+    with open(sqlite_path, 'rb') as local_f:
+        with s3_fs.open(sqlite_uri, 'wb') as remote_f:
+            while True:
+                chunk = local_f.read(8 * 1024 * 1024)
+                if not chunk:
+                    break
+                remote_f.write(chunk)
+
+
 def _build_sqlite_from_csv(s3_fs: s3fs.S3FileSystem, source_bucket: str, source_key: str, target_bucket: str) -> dict:
     source_basename = source_key.rsplit('/', 1)[-1]
     source_stem = source_basename.rsplit('.', 1)[0]
     sqlite_key = f'{source_stem}.sqlite3'
     source_uri = f's3://{source_bucket}/{source_key}'
     sqlite_uri = f's3://{target_bucket}/{sqlite_key}'
-
     sqlite_path = f'/tmp/{sqlite_key}'
 
     if os.path.exists(sqlite_path):
@@ -44,8 +67,10 @@ def _build_sqlite_from_csv(s3_fs: s3fs.S3FileSystem, source_bucket: str, source_
         ')'
     )
 
+    rows = []
+    inserted_rows = 0
+    batch_size = 50_000
     with s3_fs.open(source_uri, 'rt', encoding='utf-8', errors='ignore') as f:
-        rows = []
         for line in f:
             domain = _normalize_domain(line)
             if not domain:
@@ -54,11 +79,11 @@ def _build_sqlite_from_csv(s3_fs: s3fs.S3FileSystem, source_bucket: str, source_
             if not sld:
                 continue
             rows.append((domain, sld, tld))
+            inserted_rows += 1
+            if len(rows) >= batch_size:
+                _flush_rows(db, rows)
 
-    db.executemany(
-        'INSERT OR IGNORE INTO domains (domain, sld, tld) VALUES (?, ?, ?)',
-        rows,
-    )
+    _flush_rows(db, rows)
 
     db.execute('CREATE INDEX IF NOT EXISTS idx_domains_sld ON domains (sld)')
     db.execute('CREATE INDEX IF NOT EXISTS idx_domains_tld ON domains (tld)')
@@ -75,9 +100,10 @@ def _build_sqlite_from_csv(s3_fs: s3fs.S3FileSystem, source_bucket: str, source_
     db.commit()
     db.close()
 
-    with open(sqlite_path, 'rb') as sqlite_file:
-        with s3_fs.open(sqlite_uri, 'wb', ContentType='application/x-sqlite3') as s3_out:
-            s3_out.write(sqlite_file.read())
+    if os.path.getsize(sqlite_path) == 0:
+        raise RuntimeError(f'Generated SQLite file is empty for {source_key}')
+
+    _upload_sqlite_to_s3(s3_fs, sqlite_path, sqlite_uri)
 
     if os.path.exists(sqlite_path):
         os.remove(sqlite_path)
@@ -86,7 +112,7 @@ def _build_sqlite_from_csv(s3_fs: s3fs.S3FileSystem, source_bucket: str, source_
         'source_bucket': source_bucket,
         'source_key': source_key,
         'sqlite_key': sqlite_key,
-        'inserted_rows': len(rows),
+        'inserted_rows': inserted_rows,
     }
 
 
@@ -100,6 +126,8 @@ def handler(event, _context):
 
     for record in event.get('Records', []):
         message_id = record.get('messageId', '')
+        current_source_bucket = ''
+        current_source_key = ''
         try:
             body = json.loads(record.get('body', '{}'))
             for s3_record in body.get('Records', []):
@@ -114,6 +142,8 @@ def handler(event, _context):
                 source_key = unquote_plus(
                     s3_record.get('s3', {}).get('object', {}).get('key', '')
                 )
+                current_source_bucket = source_bucket
+                current_source_key = source_key
 
                 if source_bucket != download_bucket:
                     continue
@@ -127,8 +157,13 @@ def handler(event, _context):
                     sqlite_bucket,
                 )
                 processed.append(result)
-        except Exception as error:
-            print(f'Failed processing SQS message {message_id}: {error}')
+        except Exception:
+            logger.exception(
+                'ERROR Failed processing SQS message %s for s3://%s/%s. Traceback follows.',
+                message_id,
+                current_source_bucket,
+                current_source_key,
+            )
             if message_id:
                 failures.append({'itemIdentifier': message_id})
 
