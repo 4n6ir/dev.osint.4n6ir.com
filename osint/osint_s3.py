@@ -34,7 +34,7 @@ class OsintS3(Stack):
             visibility_timeout=Duration.minutes(30),
         )
 
-        for namespace in ['download', 'sqlite', 'zipped']:
+        for namespace in ['domains', 'download', 'sqlite', 'zipped']:
             bucket = _s3.Bucket(
                 self,
                 namespace,
@@ -47,10 +47,17 @@ class OsintS3(Stack):
                 versioned=False,
             )
 
+            if namespace == 'domains':
+                bucket.add_lifecycle_rule(
+                    expiration=Duration.days(1),
+                    noncurrent_version_expiration=Duration.days(1),
+                )
+
             if namespace == 'download':
                 bucket.add_event_notification(
                     _s3.EventType.OBJECT_CREATED,
                     _s3n.SqsDestination(download_event_queue),
                     _s3.NotificationKeyFilter(suffix='.csv'),
                 )
+
         self.download_queue = download_event_queue

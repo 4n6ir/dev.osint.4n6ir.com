@@ -4,6 +4,7 @@ import os
 import aws_cdk as cdk
 
 from config import Config
+from osint.osint_c2intelfeeds import OsintC2IntelFeeds
 from osint.osint_db import OsintDb
 from osint.osint_dns import OsintDns
 from osint.osint_download import OsintDownload
@@ -101,6 +102,7 @@ sqlite_stack.add_dependency(vpc_stack)
 
 download_stack = OsintDownload(
     app, 'OsintDownload',
+    requests_layer = layers_stack.requests,
     env = cdk.Environment(
         account = os.getenv('CDK_DEFAULT_ACCOUNT'),
         region = Config.IDP_REGION
@@ -111,6 +113,20 @@ download_stack = OsintDownload(
 )
 
 download_stack.add_dependency(s3_stack)
+
+c2intelfeeds_stack = OsintC2IntelFeeds(
+    app, 'OsintC2IntelFeeds',
+    requests_layer = layers_stack.requests,
+    env = cdk.Environment(
+        account = os.getenv('CDK_DEFAULT_ACCOUNT'),
+        region = Config.IDP_REGION
+    ),
+    synthesizer = cdk.DefaultStackSynthesizer(
+        qualifier = Config.CDK_QUALIFIER
+    )
+)
+
+c2intelfeeds_stack.add_dependency(s3_stack)
 
 OsintOidc(
     app, 'OsintOidc',
