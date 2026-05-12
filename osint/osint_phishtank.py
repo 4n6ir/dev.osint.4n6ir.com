@@ -76,7 +76,7 @@ class OsintPhishTank(Stack):
             'event',
             schedule=_events.Schedule.cron(
                 minute='0',
-                hour='*',
+                hour='11',
                 month='*',
                 week_day='*',
                 year='*',
