@@ -4,26 +4,26 @@ import os
 import aws_cdk as cdk
 
 from config import Config
-from osint.osint_c2intelfeeds import OsintC2IntelFeeds
-from osint.osint_certpl import OsintCertPl
+from osint.domains.osint_c2intelfeeds import OsintC2IntelFeeds
+from osint.domains.osint_certpl import OsintCertPl
 from osint.osint_db import OsintDb
 from osint.osint_dns import OsintDns
-from osint.osint_disposableemails import OsintDisposableEmails
+from osint.domains.osint_disposableemails import OsintDisposableEmails
 from osint.osint_download import OsintDownload
 from osint.osint_idp import OsintIdp
-from osint.osint_inversiondnsbl import OsintInversionDnsbl
+from osint.domains.osint_inversiondnsbl import OsintInversionDnsbl
 from osint.osint_layers import OsintLayers
-from osint.osint_oisd import OsintOisd
-from osint.osint_openphish import OsintOpenPhish
+from osint.domains.osint_oisd import OsintOisd
+from osint.domains.osint_openphish import OsintOpenPhish
 from osint.osint_oidc import OsintOidc
-from osint.osint_phishingarmy import OsintPhishingArmy
-from osint.osint_phishtank import OsintPhishTank
+from osint.domains.osint_phishingarmy import OsintPhishingArmy
+from osint.domains.osint_phishtank import OsintPhishTank
 from osint.osint_s3 import OsintS3
 from osint.osint_sqlite import OsintSqlite
-from osint.osint_threatfox import OsintThreatFox
-from osint.osint_threatview import OsintThreatView
-from osint.osint_ultimatehosts import OsintUltimateHosts
-from osint.osint_urlhaus import OsintUrlHaus
+from osint.domains.osint_threatfox import OsintThreatFox
+from osint.domains.osint_threatview import OsintThreatView
+from osint.domains.osint_ultimatehosts import OsintUltimateHosts
+from osint.domains.osint_urlhaus import OsintUrlHaus
 from osint.osint_vpc import OsintVpc
 
 app = cdk.App()
