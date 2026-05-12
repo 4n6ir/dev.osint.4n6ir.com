@@ -18,7 +18,7 @@ from config import Config
 
 class OsintDownload(Stack):
 
-    def __init__(self, scope: Construct, construct_id: str, requests_layer: _lambda.ILayerVersion, **kwargs) -> None:
+    def __init__(self, scope: Construct, construct_id: str, **kwargs) -> None:
         super().__init__(scope, construct_id, **kwargs)
 
         account = Stack.of(self).account
@@ -35,6 +35,26 @@ class OsintDownload(Stack):
         zipped_bucket = _s3.Bucket.from_bucket_name(
             self, 'zippedbucket',
             bucket_name = zipped_bucket_name
+        )
+
+        packages_bucket = _s3.Bucket.from_bucket_name(
+            self, 'packagesbucket',
+            bucket_name = Config.PACKAGES_BUCKET
+        )
+
+        requests_layer = _lambda.LayerVersion(
+            self, 'requestslayer',
+            code = _lambda.Code.from_bucket(
+                bucket = packages_bucket,
+                key = 'requests.zip'
+            ),
+            compatible_architectures = [
+                _lambda.Architecture.ARM_64
+            ],
+            compatible_runtimes = [
+                _lambda.Runtime.PYTHON_3_13
+            ],
+            removal_policy = RemovalPolicy.DESTROY
         )
 
     ### SECRET MANAGER ###

@@ -1,3 +1,5 @@
+from __future__ import annotations
+
 from aws_cdk import (
 	Duration,
 	RemovalPolicy,
@@ -16,7 +18,7 @@ from constructs import Construct
 
 class OsintSqlite(Stack):
 
-    def __init__(self, scope: Construct, construct_id: str, vpc: _ec2.IVpc, download_queue: _sqs.IQueue, s3fs_layer: _lambda.ILayerVersion, **kwargs) -> None:
+    def __init__(self, scope: Construct, construct_id: str, vpc: _ec2.IVpc, download_queue: _sqs.IQueue, **kwargs) -> None:
         super().__init__(scope, construct_id, **kwargs)
 
         account = Stack.of(self).account
@@ -47,21 +49,11 @@ class OsintSqlite(Stack):
             _iam.PolicyStatement(
                 actions=[
                     's3:GetObject',
-                    's3:GetObjectVersion',
-                ],
-                resources=[
-                    f'arn:aws:s3:::{download_bucket_name}/*',
-                ],
-            )
-        )
-
-        role.add_to_policy(
-            _iam.PolicyStatement(
-                actions=[
                     's3:PutObject',
                     's3:PutObjectAcl',
                 ],
                 resources=[
+                    f'arn:aws:s3:::{download_bucket_name}/*',
                     f'arn:aws:s3:::{sqlite_bucket_name}/*',
                 ],
             )
@@ -75,9 +67,7 @@ class OsintSqlite(Stack):
             architecture=_lambda.Architecture.ARM_64,
             code=_lambda.Code.from_asset('sqlite'),
             handler='sqlite.handler',
-            layers=[s3fs_layer],
             environment=dict(
-                S3_DOWNLOAD_BUCKET_NAME=download_bucket_name,
                 S3_SQLITE_BUCKET_NAME=sqlite_bucket_name,
             ),
             ephemeral_storage_size=Size.gibibytes(3),

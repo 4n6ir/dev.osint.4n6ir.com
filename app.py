@@ -40,7 +40,6 @@ layers_stack = OsintLayers(
 
 idp_stack = OsintIdp(
     app, 'OsintIdp',
-    requests_layer = layers_stack.requests,
     env = cdk.Environment(
         account = os.getenv('CDK_DEFAULT_ACCOUNT'),
         region = Config.IDP_REGION
@@ -51,7 +50,6 @@ idp_stack = OsintIdp(
 )
 
 idp_stack.add_dependency(dns_stack)
-idp_stack.add_dependency(layers_stack)
 
 OsintDb(
     app, 'OsintDb',
@@ -85,12 +83,10 @@ s3_stack = OsintS3(
         qualifier = Config.CDK_QUALIFIER
     )
 )
-
 sqlite_stack = OsintSqlite(
     app, 'OsintSqlite',
     vpc = vpc_stack.vpc,
     download_queue = s3_stack.download_queue,
-    s3fs_layer = layers_stack.s3fs,
     env = cdk.Environment(
         account = os.getenv('CDK_DEFAULT_ACCOUNT'),
         region = Config.IDP_REGION
@@ -104,7 +100,6 @@ sqlite_stack.add_dependency(vpc_stack)
 
 download_stack = OsintDownload(
     app, 'OsintDownload',
-    requests_layer = layers_stack.requests,
     env = cdk.Environment(
         account = os.getenv('CDK_DEFAULT_ACCOUNT'),
         region = Config.IDP_REGION
@@ -114,7 +109,6 @@ download_stack = OsintDownload(
     )
 )
 
-download_stack.add_dependency(layers_stack)
 download_stack.add_dependency(s3_stack)
 
 OsintOidc(

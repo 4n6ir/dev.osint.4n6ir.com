@@ -41,20 +41,3 @@ class OsintLayers(Stack):
             ],
             removal_policy=RemovalPolicy.DESTROY
         )
-
-        self.s3fs = _lambda.LayerVersion(
-            self, 's3fs',
-            layer_version_name='s3fs',
-            description=str(year) + '-' + str(month) + '-' + str(day) + ' deployment',
-            code=_lambda.Code.from_bucket(
-                bucket=bucket,
-                key='s3fs.zip'
-            ),
-            compatible_architectures=[
-                _lambda.Architecture.ARM_64
-            ],
-            compatible_runtimes=[
-                _lambda.Runtime.PYTHON_3_13
-            ],
-            removal_policy=RemovalPolicy.DESTROY
-        )

@@ -4,51 +4,44 @@ import os
 import sqlite3
 from urllib.parse import unquote_plus
 
-import s3fs
+import boto3
 
 
 logger = logging.getLogger(__name__)
+S3_CLIENT = boto3.client('s3')
 
 
 def _normalize_domain(value: str) -> str:
     return (value or '').strip().lower().rstrip('.')
 
 
-def _extract_sld_tld(domain: str) -> tuple[str, str]:
+def _extract_sld(domain: str) -> str:
     parts = [part for part in domain.split('.') if part]
     if len(parts) >= 2:
-        return parts[-2], parts[-1]
+        return parts[-2]
     if len(parts) == 1:
-        return parts[0], parts[0]
-    return '', ''
+        return parts[0]
+    return ''
 
 
-def _flush_rows(db: sqlite3.Connection, rows: list[tuple[str, str, str]]) -> None:
+def _flush_rows(db: sqlite3.Connection, rows: list[tuple[str, str]]) -> None:
     if not rows:
         return
     db.executemany(
-        'INSERT OR IGNORE INTO domains (domain, sld, tld) VALUES (?, ?, ?)',
+        'INSERT OR IGNORE INTO domains (domain, sld) VALUES (?, ?)',
         rows,
     )
     rows.clear()
 
 
-def _upload_sqlite_to_s3(s3_fs: s3fs.S3FileSystem, sqlite_path: str, sqlite_uri: str) -> None:
-    with open(sqlite_path, 'rb') as local_f:
-        with s3_fs.open(sqlite_uri, 'wb') as remote_f:
-            while True:
-                chunk = local_f.read(8 * 1024 * 1024)
-                if not chunk:
-                    break
-                remote_f.write(chunk)
+def _upload_sqlite_to_s3(sqlite_path: str, bucket: str, key: str) -> None:
+    S3_CLIENT.upload_file(sqlite_path, bucket, key)
 
 
-def _build_sqlite_from_csv(s3_fs: s3fs.S3FileSystem, source_bucket: str, source_key: str, target_bucket: str) -> dict:
+def _build_sqlite_from_csv(source_bucket: str, source_key: str) -> dict:
     source_basename = source_key.rsplit('/', 1)[-1]
     source_stem = source_basename.rsplit('.', 1)[0]
     sqlite_key = f'{source_stem}.sqlite3'
-    source_uri = f's3://{source_bucket}/{source_key}'
-    sqlite_uri = f's3://{target_bucket}/{sqlite_key}'
     sqlite_path = f'/tmp/{sqlite_key}'
 
     if os.path.exists(sqlite_path):
@@ -58,35 +51,39 @@ def _build_sqlite_from_csv(s3_fs: s3fs.S3FileSystem, source_bucket: str, source_
     db.execute('PRAGMA journal_mode = OFF')
     db.execute('PRAGMA synchronous = OFF')
     db.execute('PRAGMA temp_store = MEMORY')
+    db.execute('PRAGMA locking_mode = EXCLUSIVE')
+    db.execute('PRAGMA cache_size = -200000')
+    db.execute('BEGIN')
     db.execute(
         'CREATE TABLE IF NOT EXISTS domains ('
         'pk INTEGER PRIMARY KEY, '
         'domain TEXT NOT NULL UNIQUE, '
-        'sld TEXT NOT NULL, '
-        'tld TEXT NOT NULL'
+        'sld TEXT NOT NULL'
         ')'
     )
 
     rows = []
     inserted_rows = 0
     batch_size = 50_000
-    with s3_fs.open(source_uri, 'rt', encoding='utf-8', errors='ignore') as f:
-        for line in f:
-            domain = _normalize_domain(line)
-            if not domain:
-                continue
-            sld, tld = _extract_sld_tld(domain)
-            if not sld:
-                continue
-            rows.append((domain, sld, tld))
-            inserted_rows += 1
-            if len(rows) >= batch_size:
-                _flush_rows(db, rows)
+    source_object = S3_CLIENT.get_object(Bucket=source_bucket, Key=source_key)
+    body = source_object['Body']
+    for raw_line in body.iter_lines(chunk_size=1024 * 1024):
+        if isinstance(raw_line, bytes):
+            raw_line = raw_line.decode('utf-8', errors='replace')
+        domain = _normalize_domain(raw_line)
+        if not domain:
+            continue
+        sld = _extract_sld(domain)
+        if not sld:
+            continue
+        rows.append((domain, sld))
+        inserted_rows += 1
+        if len(rows) >= batch_size:
+            _flush_rows(db, rows)
 
     _flush_rows(db, rows)
 
     db.execute('CREATE INDEX IF NOT EXISTS idx_domains_sld ON domains (sld)')
-    db.execute('CREATE INDEX IF NOT EXISTS idx_domains_tld ON domains (tld)')
 
     try:
         db.execute(
@@ -103,13 +100,9 @@ def _build_sqlite_from_csv(s3_fs: s3fs.S3FileSystem, source_bucket: str, source_
     if os.path.getsize(sqlite_path) == 0:
         raise RuntimeError(f'Generated SQLite file is empty for {source_key}')
 
-    _upload_sqlite_to_s3(s3_fs, sqlite_path, sqlite_uri)
-
-    if os.path.exists(sqlite_path):
-        os.remove(sqlite_path)
+    _upload_sqlite_to_s3(sqlite_path, os.environ['S3_SQLITE_BUCKET_NAME'], sqlite_key)
 
     return {
-        'source_bucket': source_bucket,
         'source_key': source_key,
         'sqlite_key': sqlite_key,
         'inserted_rows': inserted_rows,
@@ -117,10 +110,6 @@ def _build_sqlite_from_csv(s3_fs: s3fs.S3FileSystem, source_bucket: str, source_
 
 
 def handler(event, _context):
-    s3_fs = s3fs.S3FileSystem(anon=False)
-    download_bucket = os.environ['S3_DOWNLOAD_BUCKET_NAME']
-    sqlite_bucket = os.environ['S3_SQLITE_BUCKET_NAME']
-
     failures = []
     processed = []
 
@@ -145,19 +134,15 @@ def handler(event, _context):
                 current_source_bucket = source_bucket
                 current_source_key = source_key
 
-                if source_bucket != download_bucket:
-                    continue
                 if not source_key.endswith('.csv'):
                     continue
 
                 result = _build_sqlite_from_csv(
-                    s3_fs,
                     source_bucket,
                     source_key,
-                    sqlite_bucket,
                 )
                 processed.append(result)
-        except Exception:
+        except (OSError, ValueError, sqlite3.Error):
             logger.exception(
                 'ERROR Failed processing SQS message %s for s3://%s/%s. Traceback follows.',
                 message_id,

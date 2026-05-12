@@ -53,5 +53,4 @@ class OsintS3(Stack):
                     _s3n.SqsDestination(download_event_queue),
                     _s3.NotificationKeyFilter(suffix='.csv'),
                 )
-
         self.download_queue = download_event_queue
