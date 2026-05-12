@@ -5,7 +5,6 @@ from aws_cdk import (
 	RemovalPolicy,
 	Size,
 	Stack,
-	aws_ec2 as _ec2,
 	aws_iam as _iam,
 	aws_lambda as _lambda,
 	aws_lambda_event_sources as _event_sources,
@@ -18,7 +17,7 @@ from constructs import Construct
 
 class OsintSqlite(Stack):
 
-    def __init__(self, scope: Construct, construct_id: str, vpc: _ec2.IVpc, download_queue: _sqs.IQueue, **kwargs) -> None:
+    def __init__(self, scope: Construct, construct_id: str, download_queue: _sqs.IQueue, **kwargs) -> None:
         super().__init__(scope, construct_id, **kwargs)
 
         account = Stack.of(self).account
@@ -35,12 +34,6 @@ class OsintSqlite(Stack):
         role.add_managed_policy(
             _iam.ManagedPolicy.from_aws_managed_policy_name(
                 'service-role/AWSLambdaBasicExecutionRole',
-            )
-        )
-
-        role.add_managed_policy(
-            _iam.ManagedPolicy.from_aws_managed_policy_name(
-                'service-role/AWSLambdaVPCAccessExecutionRole',
             )
         )
 
@@ -74,8 +67,6 @@ class OsintSqlite(Stack):
             timeout=Duration.seconds(900),
             memory_size=3008,
             role=role,
-            vpc=vpc,
-            vpc_subnets=_ec2.SubnetSelection(subnet_type=_ec2.SubnetType.PRIVATE_ISOLATED),
         )
 
         sqlite.add_event_source(

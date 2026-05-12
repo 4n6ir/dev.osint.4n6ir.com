@@ -24,7 +24,6 @@ from osint.domains.osint_threatfox import OsintThreatFox
 from osint.domains.osint_threatview import OsintThreatView
 from osint.domains.osint_ultimatehosts import OsintUltimateHosts
 from osint.domains.osint_urlhaus import OsintUrlHaus
-from osint.osint_vpc import OsintVpc
 
 app = cdk.App()
 
@@ -74,17 +73,6 @@ OsintDb(
     )
 )
 
-vpc_stack = OsintVpc(
-    app, 'OsintVpc',
-    env = cdk.Environment(
-        account = os.getenv('CDK_DEFAULT_ACCOUNT'),
-        region = Config.IDP_REGION
-    ),
-    synthesizer = cdk.DefaultStackSynthesizer(
-        qualifier = Config.CDK_QUALIFIER
-    )
-)
-
 s3_stack = OsintS3(
     app, 'OsintS3',
     env = cdk.Environment(
@@ -98,7 +86,6 @@ s3_stack = OsintS3(
 
 sqlite_stack = OsintSqlite(
     app, 'OsintSqlite',
-    vpc = vpc_stack.vpc,
     download_queue = s3_stack.download_queue,
     env = cdk.Environment(
         account = os.getenv('CDK_DEFAULT_ACCOUNT'),
@@ -108,8 +95,6 @@ sqlite_stack = OsintSqlite(
         qualifier = Config.CDK_QUALIFIER
     )
 )
-
-sqlite_stack.add_dependency(vpc_stack)
 
 download_stack = OsintDownload(
     app, 'OsintDownload',
