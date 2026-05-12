@@ -2,6 +2,7 @@ import json
 import logging
 import os
 import sqlite3
+from datetime import datetime, timezone
 from urllib.parse import unquote_plus
 
 import boto3
@@ -10,25 +11,50 @@ import boto3
 logger = logging.getLogger(__name__)
 S3_CLIENT = boto3.client('s3')
 
+DOMAIN_SOURCE_DESCRIPTIONS = [
+    ('A', 'c2intelfeeds', 'https://github.com/drb-ra/C2IntelFeeds'),
+    ('B', 'certpl', 'https://cert.pl'),
+    ('C', 'disposableemails', 'https://github.com/disposable-email-domains/disposable-email-domains'),
+    ('D', 'inversiondnsbl', 'https://github.com/elliotwutingfeng/Inversion-DNSBL-Blocklists'),
+    ('E', 'oisd', 'https://oisd.nl'),
+    ('F', 'openphish', 'https://openphish.com'),
+    ('G', 'phishingarmy', 'https://phishing.army'),
+    ('H', 'phishtank', 'https://phishtank.com'),
+    ('I', 'threatfox', 'https://threatfox.abuse.ch'),
+    ('J', 'threatview', 'https://threatview.io'),
+    ('K', 'ultimatehosts', 'https://github.com/Ultimate-Hosts-Blacklist/Ultimate.Hosts.Blacklist'),
+    ('L', 'urlhaus', 'https://urlhaus.abuse.ch'),
+    ('M', 'domainsmonitor', 'https://domains-monitor.com'),
+]
+
 
 def _normalize_domain(value: str) -> str:
     return (value or '').strip().lower().rstrip('.')
 
 
-def _extract_sld(domain: str) -> str:
-    parts = [part for part in domain.split('.') if part]
-    if len(parts) >= 2:
-        return parts[-2]
-    if len(parts) == 1:
-        return parts[0]
-    return ''
+def _parse_domain_row(raw_line: str) -> tuple[str, str, str] | None:
+    line = (raw_line or '').strip()
+    if not line:
+        return None
+
+    parts = [part.strip() for part in line.split(',')]
+    if len(parts) < 3:
+        return None
+
+    domain = _normalize_domain(parts[0])
+    id_value = (parts[1] or '').strip()
+    sld = _normalize_domain(parts[2])
+    if not domain or not id_value or not sld:
+        return None
+
+    return domain, id_value, sld
 
 
-def _flush_rows(db: sqlite3.Connection, rows: list[tuple[str, str]]) -> None:
+def _flush_rows(db: sqlite3.Connection, rows: list[tuple[str, str, str]]) -> None:
     if not rows:
         return
     db.executemany(
-        'INSERT OR IGNORE INTO domains (domain, sld) VALUES (?, ?)',
+        'INSERT OR IGNORE INTO domains (domain, id, sld) VALUES (?, ?, ?)',
         rows,
     )
     rows.clear()
@@ -36,6 +62,36 @@ def _flush_rows(db: sqlite3.Connection, rows: list[tuple[str, str]]) -> None:
 
 def _upload_sqlite_to_s3(sqlite_path: str, bucket: str, key: str) -> None:
     S3_CLIENT.upload_file(sqlite_path, bucket, key)
+
+
+def _upsert_domains_metadata(db: sqlite3.Connection, source_key: str) -> None:
+    db.execute(
+        'CREATE TABLE IF NOT EXISTS descriptions ('
+        'id TEXT PRIMARY KEY, '
+        'name TEXT NOT NULL, '
+        'url TEXT NOT NULL'
+        ')'
+    )
+    db.executemany(
+        'INSERT OR REPLACE INTO descriptions (id, name, url) VALUES (?, ?, ?)',
+        DOMAIN_SOURCE_DESCRIPTIONS,
+    )
+
+    db.execute(
+        'CREATE TABLE IF NOT EXISTS lastupdated ('
+        'name TEXT PRIMARY KEY, '
+        'last TEXT NOT NULL, '
+        'source_key TEXT NOT NULL'
+        ')'
+    )
+    db.execute(
+        'INSERT OR REPLACE INTO lastupdated (name, last, source_key) VALUES (?, ?, ?)',
+        (
+            'domains',
+            datetime.now(timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ'),
+            source_key,
+        ),
+    )
 
 
 def _build_sqlite_from_csv(source_bucket: str, source_key: str) -> dict:
@@ -58,6 +114,7 @@ def _build_sqlite_from_csv(source_bucket: str, source_key: str) -> dict:
         'CREATE TABLE IF NOT EXISTS domains ('
         'pk INTEGER PRIMARY KEY, '
         'domain TEXT NOT NULL UNIQUE, '
+        'id TEXT NOT NULL, '
         'sld TEXT NOT NULL'
         ')'
     )
@@ -70,20 +127,22 @@ def _build_sqlite_from_csv(source_bucket: str, source_key: str) -> dict:
     for raw_line in body.iter_lines(chunk_size=1024 * 1024):
         if isinstance(raw_line, bytes):
             raw_line = raw_line.decode('utf-8', errors='replace')
-        domain = _normalize_domain(raw_line)
-        if not domain:
+
+        parsed = _parse_domain_row(raw_line)
+        if parsed is None:
             continue
-        sld = _extract_sld(domain)
-        if not sld:
-            continue
-        rows.append((domain, sld))
+
+        rows.append(parsed)
         inserted_rows += 1
         if len(rows) >= batch_size:
             _flush_rows(db, rows)
 
     _flush_rows(db, rows)
 
+    db.execute('CREATE INDEX IF NOT EXISTS idx_domains_id ON domains (id)')
     db.execute('CREATE INDEX IF NOT EXISTS idx_domains_sld ON domains (sld)')
+
+    _upsert_domains_metadata(db, source_key)
 
     try:
         db.execute(
@@ -93,6 +152,9 @@ def _build_sqlite_from_csv(source_bucket: str, source_key: str) -> dict:
         print('Built FTS index: domains_fts')
     except sqlite3.OperationalError as error:
         print('FTS index unavailable, continuing without FTS: ' + str(error))
+
+    db.execute('ANALYZE')
+    db.execute('PRAGMA optimize')
 
     db.commit()
     db.close()

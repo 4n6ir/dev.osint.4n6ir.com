@@ -20,6 +20,39 @@ ITEMS = [
 FULL_LIST_ITEM = 'full'
 
 
+def _normalize_domain(value):
+    return (value or '').strip().lower().rstrip('.')
+
+
+def _extract_sld(domain):
+    parts = [part for part in domain.split('.') if part]
+    if len(parts) >= 2:
+        return parts[-2]
+    if len(parts) == 1:
+        return parts[0]
+    return ''
+
+
+def _rewrite_domains_file_with_sld(file_path):
+    formatted_path = f'{file_path}.formatted'
+
+    with open(file_path, 'r', encoding='utf-8', errors='replace') as source, open(
+        formatted_path,
+        'w',
+        encoding='utf-8',
+    ) as destination:
+        for raw_line in source:
+            domain = _normalize_domain(raw_line)
+            if not domain:
+                continue
+            sld = _extract_sld(domain)
+            if not sld:
+                continue
+            destination.write(f'{domain},M,{sld}\n')
+
+    os.replace(formatted_path, file_path)
+
+
 def _build_session():
     retry = Retry(
         total=3,
@@ -92,6 +125,7 @@ def handler(event, context):
         fpath = f'/tmp/{fname}'
 
         _download_to_file(session, url, headers, fpath)
+        _rewrite_domains_file_with_sld(fpath)
         print(f'Download complete: {fname}')
 
         try:

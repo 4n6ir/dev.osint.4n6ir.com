@@ -18,6 +18,7 @@ class OsintDb(Stack):
             'malware',
             'monthlyremove',
             'monthlyupdate',
+            'osint'
             'weeklyremove',
             'weeklyupdate',
         ]:

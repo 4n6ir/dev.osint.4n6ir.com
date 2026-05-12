@@ -34,7 +34,7 @@ class OsintS3(Stack):
             visibility_timeout=Duration.minutes(30),
         )
 
-        for namespace in ['domains', 'download', 'sqlite', 'zipped']:
+        for namespace in ['addresses','domains', 'download', 'sqlite', 'zipped']:
             bucket = _s3.Bucket(
                 self,
                 namespace,
@@ -47,7 +47,7 @@ class OsintS3(Stack):
                 versioned=False,
             )
 
-            if namespace == 'domains':
+            if namespace == 'domains' or namespace == 'addresses':
                 bucket.add_lifecycle_rule(
                     expiration=Duration.days(1),
                     noncurrent_version_expiration=Duration.days(1),
