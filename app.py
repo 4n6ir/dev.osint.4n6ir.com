@@ -83,6 +83,7 @@ s3_stack = OsintS3(
         qualifier = Config.CDK_QUALIFIER
     )
 )
+
 sqlite_stack = OsintSqlite(
     app, 'OsintSqlite',
     vpc = vpc_stack.vpc,
