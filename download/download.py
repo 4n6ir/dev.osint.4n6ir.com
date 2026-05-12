@@ -94,19 +94,20 @@ def handler(event, context):
         _download_to_file(session, url, headers, fpath)
         print(f'Download complete: {fname}')
 
-        s3.upload_file(
-            fpath,
-            os.environ['S3_BUCKET_NAME'],
-            fname,
-            ExtraArgs = {
-                'ContentType': "text/csv"
-            }
-        )
-        
-        if os.path.exists(fpath):
-            os.remove(fpath)
-            print(f'Cleaned up: {fname}')
-        
+        try:
+            s3.upload_file(
+                fpath,
+                os.environ['S3_BUCKET_NAME'],
+                fname,
+                ExtraArgs = {
+                    'ContentType': "text/csv"
+                }
+            )
+        finally:
+            if os.path.exists(fpath):
+                os.remove(fpath)
+                print(f'Cleaned up: {fname}')
+
         downloaded.append(fname)
 
     print('Downloading full list zip...')
@@ -118,18 +119,19 @@ def handler(event, context):
     _download_to_file(session, full_zip_url, headers, full_zip_path)
     print(f'Download complete: {full_zip_name}')
 
-    s3.upload_file(
-        full_zip_path,
-        os.environ['S3_ZIPPED_BUCKET_NAME'],
-        full_zip_name,
-        ExtraArgs = {
-            'ContentType': 'application/zip'
-        }
-    )
-    
-    if os.path.exists(full_zip_path):
-        os.remove(full_zip_path)
-        print(f'Cleaned up: {full_zip_name}')
+    try:
+        s3.upload_file(
+            full_zip_path,
+            os.environ['S3_ZIPPED_BUCKET_NAME'],
+            full_zip_name,
+            ExtraArgs = {
+                'ContentType': 'application/zip'
+            }
+        )
+    finally:
+        if os.path.exists(full_zip_path):
+            os.remove(full_zip_path)
+            print(f'Cleaned up: {full_zip_name}')
 
     session.close()
 

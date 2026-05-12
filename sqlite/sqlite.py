@@ -100,7 +100,11 @@ def _build_sqlite_from_csv(source_bucket: str, source_key: str) -> dict:
     if os.path.getsize(sqlite_path) == 0:
         raise RuntimeError(f'Generated SQLite file is empty for {source_key}')
 
-    _upload_sqlite_to_s3(sqlite_path, os.environ['S3_SQLITE_BUCKET_NAME'], sqlite_key)
+    try:
+        _upload_sqlite_to_s3(sqlite_path, os.environ['S3_SQLITE_BUCKET_NAME'], sqlite_key)
+    finally:
+        if os.path.exists(sqlite_path):
+            os.remove(sqlite_path)
 
     return {
         'source_key': source_key,

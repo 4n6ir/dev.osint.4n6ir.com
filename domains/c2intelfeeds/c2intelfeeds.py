@@ -33,7 +33,7 @@ def handler(event, context):
     github_url = os.environ['GITHUB_URL']
     headers = {'User-Agent': f'OSINT ({github_url})'}
 
-    response = requests.get('https://raw.githubusercontent.com/drb-ra/C2IntelFeeds/master/feeds/domainC2s.csv', headers=headers, timeout=30)
+    response = requests.get('https://raw.githubusercontent.com/drb-ra/C2IntelFeeds/master/feeds/domainC2s.csv', headers=headers, timeout=60)
     print(f'HTTP Status Code: {response.status_code}')
     data = response.text
 
@@ -60,7 +60,7 @@ def handler(event, context):
         s3.meta.client.upload_file(
             fpath,
             os.environ['S3_DOMAINS_BUCKET'],
-            fname,
+            f'c2intelfeeds/{fname}',
             ExtraArgs = {
                 'ContentType': "text/csv"
             }
