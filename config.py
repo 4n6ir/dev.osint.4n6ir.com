@@ -1,3 +1,6 @@
+from datetime import datetime, timezone
+
+
 """
 Central configuration for all OSINT stacks.
 Customize these values for different deployments.
@@ -25,6 +28,13 @@ class Config:
     
     # S3 Buckets
     PACKAGES_BUCKET = "packages-use2-lukach-io"
+    REQUESTS_LAYER_PARAM = "/layer/requests"
+    REQUESTS_LAYER_DESCRIPTION = "Requests Layer"
+
+    @staticmethod
+    def requests_layer_description() -> str:
+        timestamp = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC")
+        return f"{Config.REQUESTS_LAYER_DESCRIPTION} {timestamp}"
     
     # Parameter Store paths
     ROUTE53_PARAM = "/route53/osint"

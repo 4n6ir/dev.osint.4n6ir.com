@@ -33,6 +33,8 @@ class OsintIdp(Stack):
 
         requests_layer = _lambda.LayerVersion(
             self, 'requestslayer',
+            layer_version_name='requests',
+            description=Config.requests_layer_description(),
             code = _lambda.Code.from_bucket(
                 bucket = packages_bucket,
                 key = 'requests.zip'

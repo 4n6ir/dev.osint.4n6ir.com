@@ -12,14 +12,18 @@ from osint.domains.osint_disposableemails import OsintDisposableEmails
 from osint.osint_download import OsintDownload
 from osint.osint_idp import OsintIdp
 from osint.domains.osint_inversiondnsbl import OsintInversionDnsbl
-from osint.osint_layers import OsintLayers
+from osint.domains.osint_hagezi import OsintHagezi
+from osint.domains.osint_onehosts import OsintOneHosts
 from osint.domains.osint_oisd import OsintOisd
 from osint.domains.osint_openphish import OsintOpenPhish
 from osint.osint_oidc import OsintOidc
+from osint.osint_layers import OsintLayers
 from osint.domains.osint_phishingarmy import OsintPhishingArmy
 from osint.domains.osint_phishtank import OsintPhishTank
 from osint.osint_s3 import OsintS3
+from osint.domains.osint_shadowwhisperer import OsintShadowWhisperer
 from osint.osint_sqlite import OsintSqlite
+from osint.domains.osint_stevenblack import OsintStevenBlack
 from osint.domains.osint_threatfox import OsintThreatFox
 from osint.domains.osint_threatview import OsintThreatView
 from osint.domains.osint_ultimatehosts import OsintUltimateHosts
@@ -38,7 +42,7 @@ dns_stack = OsintDns(
     )
 )
 
-layers_stack = OsintLayers(
+OsintLayers(
     app, 'OsintLayers',
     env = cdk.Environment(
         account = os.getenv('CDK_DEFAULT_ACCOUNT'),
@@ -98,7 +102,6 @@ sqlite_stack = OsintSqlite(
 
 download_stack = OsintDownload(
     app, 'OsintDownload',
-    requests_layer = layers_stack.requests,
     env = cdk.Environment(
         account = os.getenv('CDK_DEFAULT_ACCOUNT'),
         region = Config.IDP_REGION
@@ -112,7 +115,6 @@ download_stack.add_dependency(s3_stack)
 
 c2intelfeeds_stack = OsintC2IntelFeeds(
     app, 'OsintC2IntelFeeds',
-    requests_layer = layers_stack.requests,
     env = cdk.Environment(
         account = os.getenv('CDK_DEFAULT_ACCOUNT'),
         region = Config.IDP_REGION
@@ -126,7 +128,6 @@ c2intelfeeds_stack.add_dependency(s3_stack)
 
 certpl_stack = OsintCertPl(
     app, 'OsintCertPl',
-    requests_layer = layers_stack.requests,
     env = cdk.Environment(
         account = os.getenv('CDK_DEFAULT_ACCOUNT'),
         region = Config.IDP_REGION
@@ -140,7 +141,6 @@ certpl_stack.add_dependency(s3_stack)
 
 disposableemails_stack = OsintDisposableEmails(
     app, 'OsintDisposableEmails',
-    requests_layer = layers_stack.requests,
     env = cdk.Environment(
         account = os.getenv('CDK_DEFAULT_ACCOUNT'),
         region = Config.IDP_REGION
@@ -154,7 +154,6 @@ disposableemails_stack.add_dependency(s3_stack)
 
 inversiondnsbl_stack = OsintInversionDnsbl(
     app, 'OsintInversionDnsbl',
-    requests_layer = layers_stack.requests,
     env = cdk.Environment(
         account = os.getenv('CDK_DEFAULT_ACCOUNT'),
         region = Config.IDP_REGION
@@ -166,9 +165,34 @@ inversiondnsbl_stack = OsintInversionDnsbl(
 
 inversiondnsbl_stack.add_dependency(s3_stack)
 
+onehosts_stack = OsintOneHosts(
+    app, 'OsintOneHosts',
+    env = cdk.Environment(
+        account = os.getenv('CDK_DEFAULT_ACCOUNT'),
+        region = Config.IDP_REGION
+    ),
+    synthesizer = cdk.DefaultStackSynthesizer(
+        qualifier = Config.CDK_QUALIFIER
+    )
+)
+
+onehosts_stack.add_dependency(s3_stack)
+
+hagezi_stack = OsintHagezi(
+    app, 'OsintHagezi',
+    env = cdk.Environment(
+        account = os.getenv('CDK_DEFAULT_ACCOUNT'),
+        region = Config.IDP_REGION
+    ),
+    synthesizer = cdk.DefaultStackSynthesizer(
+        qualifier = Config.CDK_QUALIFIER
+    )
+)
+
+hagezi_stack.add_dependency(s3_stack)
+
 oisd_stack = OsintOisd(
     app, 'OsintOisd',
-    requests_layer = layers_stack.requests,
     env = cdk.Environment(
         account = os.getenv('CDK_DEFAULT_ACCOUNT'),
         region = Config.IDP_REGION
@@ -182,7 +206,6 @@ oisd_stack.add_dependency(s3_stack)
 
 openphish_stack = OsintOpenPhish(
     app, 'OsintOpenPhish',
-    requests_layer = layers_stack.requests,
     env = cdk.Environment(
         account = os.getenv('CDK_DEFAULT_ACCOUNT'),
         region = Config.IDP_REGION
@@ -196,7 +219,6 @@ openphish_stack.add_dependency(s3_stack)
 
 phishingarmy_stack = OsintPhishingArmy(
     app, 'OsintPhishingArmy',
-    requests_layer = layers_stack.requests,
     env = cdk.Environment(
         account = os.getenv('CDK_DEFAULT_ACCOUNT'),
         region = Config.IDP_REGION
@@ -210,7 +232,6 @@ phishingarmy_stack.add_dependency(s3_stack)
 
 phishtank_stack = OsintPhishTank(
     app, 'OsintPhishTank',
-    requests_layer = layers_stack.requests,
     env = cdk.Environment(
         account = os.getenv('CDK_DEFAULT_ACCOUNT'),
         region = Config.IDP_REGION
@@ -224,7 +245,6 @@ phishtank_stack.add_dependency(s3_stack)
 
 threatfox_stack = OsintThreatFox(
     app, 'OsintThreatFox',
-    requests_layer = layers_stack.requests,
     env = cdk.Environment(
         account = os.getenv('CDK_DEFAULT_ACCOUNT'),
         region = Config.IDP_REGION
@@ -238,7 +258,6 @@ threatfox_stack.add_dependency(s3_stack)
 
 threatview_stack = OsintThreatView(
     app, 'OsintThreatView',
-    requests_layer = layers_stack.requests,
     env = cdk.Environment(
         account = os.getenv('CDK_DEFAULT_ACCOUNT'),
         region = Config.IDP_REGION
@@ -252,7 +271,6 @@ threatview_stack.add_dependency(s3_stack)
 
 ultimatehosts_stack = OsintUltimateHosts(
     app, 'OsintUltimateHosts',
-    requests_layer = layers_stack.requests,
     env = cdk.Environment(
         account = os.getenv('CDK_DEFAULT_ACCOUNT'),
         region = Config.IDP_REGION
@@ -266,7 +284,6 @@ ultimatehosts_stack.add_dependency(s3_stack)
 
 urlhaus_stack = OsintUrlHaus(
     app, 'OsintUrlHaus',
-    requests_layer = layers_stack.requests,
     env = cdk.Environment(
         account = os.getenv('CDK_DEFAULT_ACCOUNT'),
         region = Config.IDP_REGION
@@ -277,6 +294,32 @@ urlhaus_stack = OsintUrlHaus(
 )
 
 urlhaus_stack.add_dependency(s3_stack)
+
+shadowwhisperer_stack = OsintShadowWhisperer(
+    app, 'OsintShadowWhisperer',
+    env = cdk.Environment(
+        account = os.getenv('CDK_DEFAULT_ACCOUNT'),
+        region = Config.IDP_REGION
+    ),
+    synthesizer = cdk.DefaultStackSynthesizer(
+        qualifier = Config.CDK_QUALIFIER
+    )
+)
+
+shadowwhisperer_stack.add_dependency(s3_stack)
+
+stevenblack_stack = OsintStevenBlack(
+    app, 'OsintStevenBlack',
+    env = cdk.Environment(
+        account = os.getenv('CDK_DEFAULT_ACCOUNT'),
+        region = Config.IDP_REGION
+    ),
+    synthesizer = cdk.DefaultStackSynthesizer(
+        qualifier = Config.CDK_QUALIFIER
+    )
+)
+
+stevenblack_stack.add_dependency(s3_stack)
 
 OsintOidc(
     app, 'OsintOidc',
