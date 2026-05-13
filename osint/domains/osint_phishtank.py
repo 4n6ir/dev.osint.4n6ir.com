@@ -75,13 +75,6 @@ class OsintPhishTank(Stack):
             ],
         )
 
-        _lambda.EventInvokeConfig(
-            self,
-            'phishtank-async-invoke-config',
-            function=phishtank,
-            retry_attempts=0,
-        )
-
         _logs.LogGroup(
             self,
             'logs',
@@ -94,11 +87,11 @@ class OsintPhishTank(Stack):
             'event',
             schedule=_events.Schedule.cron(
                 minute='0',
-                hour='11',
+                hour='*/8',
                 month='*',
                 week_day='*',
                 year='*',
             ),
         )
 
-        event.add_target(_targets.LambdaFunction(phishtank, retry_attempts=0))
+        event.add_target(_targets.LambdaFunction(phishtank))
