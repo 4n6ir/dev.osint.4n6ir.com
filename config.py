@@ -33,7 +33,7 @@ class Config:
 
     @staticmethod
     def requests_layer_description() -> str:
-        timestamp = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC")
+        timestamp = datetime.now(timezone.utc).strftime("%Y-%m-%d")
         return f"{Config.REQUESTS_LAYER_DESCRIPTION} {timestamp}"
     
     # Parameter Store paths

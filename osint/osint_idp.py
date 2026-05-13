@@ -11,7 +11,6 @@ from aws_cdk import (
     aws_logs as _logs,
     aws_route53 as _route53,
     aws_route53_targets as _r53targets,
-    aws_s3 as _s3,
     aws_secretsmanager as _secrets,
     aws_ssm as _ssm
 )
@@ -26,26 +25,14 @@ class OsintIdp(Stack):
 
         account = Stack.of(self).account
 
-        packages_bucket = _s3.Bucket.from_bucket_name(
-            self, 'packagesbucket',
-            bucket_name = Config.PACKAGES_BUCKET
+        layer = _ssm.StringParameter.from_string_parameter_attributes(
+            self, 'layer',
+            parameter_name = '/layer/requests'
         )
 
-        requests_layer = _lambda.LayerVersion(
-            self, 'requestslayer',
-            layer_version_name='requests',
-            description=Config.requests_layer_description(),
-            code = _lambda.Code.from_bucket(
-                bucket = packages_bucket,
-                key = 'requests.zip'
-            ),
-            compatible_architectures = [
-                _lambda.Architecture.ARM_64
-            ],
-            compatible_runtimes = [
-                _lambda.Runtime.PYTHON_3_13
-            ],
-            removal_policy = RemovalPolicy.DESTROY
+        requests = _lambda.LayerVersion.from_layer_version_arn(
+            self, 'requests',
+            layer_version_arn = layer.string_value
         )
 
     ### HOSTZONE ###
@@ -433,7 +420,7 @@ class OsintIdp(Stack):
             memory_size = 256,
             role = role,
             layers = [
-                requests_layer
+                requests
             ]
         )
 
