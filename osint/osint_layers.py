@@ -39,5 +39,5 @@ class OsintLayers(Stack):
             compatible_runtimes=[
                 _lambda.Runtime.PYTHON_3_13
             ],
-            removal_policy=RemovalPolicy.DESTROY
+            removal_policy=RemovalPolicy.RETAIN
         )

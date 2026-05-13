@@ -15,10 +15,16 @@ class OsintDb(Stack):
         for namespace in [
             'dailyremove',
             'dailyupdate',
+            'digest',
+            'domains',
             'malware',
             'monthlyremove',
             'monthlyupdate',
-            'osint'
+            'osint',
+            'state',
+            'tld',
+            'users',
+            'watchlist',
             'weeklyremove',
             'weeklyupdate',
         ]:
