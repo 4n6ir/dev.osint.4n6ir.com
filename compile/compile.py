@@ -5,6 +5,7 @@ import tempfile
 from collections import defaultdict
 
 import boto3  # pyright: ignore[reportMissingImports]
+from botocore.exceptions import ClientError  # pyright: ignore[reportMissingImports]
 
 
 S3_CLIENT = boto3.client('s3')
@@ -125,7 +126,7 @@ def _build_grouped_keys(keys: list[str]) -> dict[str, list[str]]:
 	return grouped_keys
 
 
-def _stage_source(bucket_name: str, source: str, source_keys: list[str], tmpdir: str) -> tuple[str, int]:
+def _stage_source(bucket_name: str, source: str, source_keys: list[str], tmpdir: str) -> tuple[str, int, int]:
 	chunks_dir = os.path.join(tmpdir, 'chunks')
 	os.makedirs(chunks_dir, exist_ok=True)
 
@@ -137,10 +138,23 @@ def _stage_source(bucket_name: str, source: str, source_keys: list[str], tmpdir:
 	chunk_lines: set[str] = set()
 	chunk_index = 0
 	count_before = 0
+	skipped_missing = 0
 
 	for key in sorted(source_keys):
 		print(f'Reading s3://{bucket_name}/{key}')
-		response = S3_CLIENT.get_object(Bucket=bucket_name, Key=key)
+		try:
+			response = S3_CLIENT.get_object(Bucket=bucket_name, Key=key)
+		except S3_CLIENT.exceptions.NoSuchKey:
+			print(f'Skipping missing key during staging: s3://{bucket_name}/{key}')
+			skipped_missing += 1
+			continue
+		except ClientError as error:
+			error_code = error.response.get('Error', {}).get('Code', '')
+			if error_code in {'NoSuchKey', '404', 'NotFound'}:
+				print(f'Skipping missing key during staging: s3://{bucket_name}/{key}')
+				skipped_missing += 1
+				continue
+			raise
 		for raw_line in response['Body'].iter_lines(chunk_size=1024 * 1024):
 			if isinstance(raw_line, bytes):
 				raw_line = raw_line.decode('utf-8', errors='replace')
@@ -174,7 +188,7 @@ def _stage_source(bucket_name: str, source: str, source_keys: list[str], tmpdir:
 
 	_ = chunk_index
 	_log_tmp_usage(tmpdir, f'after-stage-source-{source}')
-	return stage_path, count_before
+	return stage_path, count_before, skipped_missing
 
 
 def _upload_compiled_csv(path: str, bucket_name: str) -> str:
@@ -203,6 +217,7 @@ def handler(event, context):
 
 	grouped_keys = _build_grouped_keys(keys)
 	count_before = 0
+	total_missing_keys_skipped = 0
 
 	with tempfile.TemporaryDirectory(dir='/tmp') as tmpdir:
 		_log_tmp_usage(tmpdir, 'start')
@@ -213,9 +228,18 @@ def handler(event, context):
 			pass
 
 		for source, source_keys in sorted(grouped_keys.items()):
-			staged_source_path, source_count_before = _stage_source(domains_bucket, source, source_keys, tmpdir)
+			staged_source_path, source_count_before, source_skipped_missing = _stage_source(
+				domains_bucket,
+				source,
+				source_keys,
+				tmpdir,
+			)
 			count_before += source_count_before
-			print(f'Staged source {source}: {source_count_before} lines before dedupe')
+			total_missing_keys_skipped += source_skipped_missing
+			print(
+				f'Staged source {source}: {source_count_before} lines before dedupe '
+				f'({source_skipped_missing} missing keys skipped)'
+			)
 
 			_ = _merge_two_sorted_files(global_stage_path, staged_source_path, global_merge_path)
 			os.replace(global_merge_path, global_stage_path)
@@ -229,6 +253,7 @@ def handler(event, context):
 
 		print(f'Count before unique/sort: {count_before}')
 		print(f'Count after unique/sort: {count_after}')
+		print(f'Missing keys skipped during staging: {total_missing_keys_skipped}')
 
 		output_key = _upload_compiled_csv(final_path, download_bucket)
 		_log_tmp_usage(tmpdir, 'after-upload')
@@ -239,6 +264,7 @@ def handler(event, context):
 		'body': json.dumps(
 			{
 				'files_processed': len(keys),
+				'missing_keys_skipped': total_missing_keys_skipped,
 				'count_before': count_before,
 				'count_after': count_after,
 				'output_key': output_key,
