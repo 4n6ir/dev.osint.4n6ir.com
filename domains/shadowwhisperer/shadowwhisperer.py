@@ -27,6 +27,9 @@ def extract_tld(domain):
     if len(parts) >= 1:
         return parts[-1]
     return ''
+
+
+def is_ip(value):
     try:
         ipaddress.ip_address(value)
         return True

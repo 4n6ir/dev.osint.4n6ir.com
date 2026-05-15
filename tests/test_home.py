@@ -1,0 +1,338 @@
+import json
+import os
+import unittest
+from unittest.mock import patch
+
+# pyright: reportPrivateUsage=false, reportUnusedParameter=false
+
+
+os.environ.setdefault('AWS_EC2_METADATA_DISABLED', 'true')
+os.environ.setdefault('AWS_DEFAULT_REGION', 'us-east-1')
+os.environ.setdefault('AWS_REGION', 'us-east-1')
+
+from home import home
+
+
+class HomeHandlerTests(unittest.TestCase):
+    def setUp(self):
+        os.environ['WATCHLIST_TABLE'] = 'watchlist'
+        os.environ['DOMAINS_TABLE'] = 'domains'
+        os.environ['POSSIBILITIES_TABLE'] = 'domains'
+        os.environ['TLD_TABLE'] = 'tld'
+        os.environ['USERS_TABLE'] = 'users'
+        home.IDENTITY_CACHE.clear()
+        home.TABLE_CACHE.clear()
+
+    def test_get_request_renders_form(self):
+        event = {
+            'requestContext': {
+                'http': {
+                    'method': 'GET'
+                }
+            },
+            'headers': {
+                'Authorization': 'test-token'
+            },
+        }
+
+        with patch.object(home, '_fetch_user_identity', return_value={'email': 'user@example.com', 'region': 'use1'}) as fetch_identity, \
+                patch.object(home, '_get_env_table', return_value=object()), \
+                patch.object(home, '_list_watchlist_domains', return_value=['example.com']), \
+                patch.object(home, '_get_matched_slds', return_value={'example'}):
+            response = home.handle_request(event, None)
+
+        self.assertEqual(response['statusCode'], 200)
+        self.assertEqual(response['headers']['Content-Type'], 'text/html; charset=utf-8')
+        self.assertIn('Gone Fishing!', response['body'])
+        self.assertIn('example.com', response['body'])
+        fetch_identity.assert_called_once_with('test-token')
+
+    def test_post_get_domain_sections_success(self):
+        event = {
+            'requestContext': {'http': {'method': 'POST'}},
+            'headers': {'Authorization': 'token'},
+            'body': json.dumps({'action': 'GetDomainSections', 'entry': 'example.com'}),
+        }
+
+        expected_sections = {'suspect': {'openSourceIntelligence': [], 'domainsMonitorSubscription': []}}
+
+        with patch.object(home, '_fetch_user_identity', return_value={'email': 'user@example.com'}), \
+            patch.object(home, '_get_domain_sections', return_value=expected_sections), \
+            patch.object(home, '_get_permutation_count', return_value=7), \
+            patch.object(home, '_get_possibility_count', return_value=5):
+            response = home.handle_request(event, None)
+
+        payload = json.loads(response['body'])
+        self.assertEqual(response['statusCode'], 200)
+        self.assertEqual(response['headers']['Content-Type'], 'application/json; charset=utf-8')
+        self.assertEqual(payload['sections'], expected_sections)
+        self.assertEqual(payload['permutations'], 7)
+        self.assertEqual(payload['possibilities'], 5)
+
+    def test_post_get_domain_possibilities_failure_falls_back(self):
+        event = {
+            'requestContext': {'http': {'method': 'POST'}},
+            'body': json.dumps({'action': 'GetDomainPossibilities', 'entry': 'example.com'}),
+        }
+
+        with patch.object(home, '_get_domain_possibilities', side_effect=TypeError('boom')):
+            response = home.handle_request(event, None)
+
+        payload = json.loads(response['body'])
+        self.assertEqual(payload['possibilities'], [])
+
+    def test_post_put_item_failure_renders_failure_message(self):
+        event = {
+            'requestContext': {'http': {'method': 'POST'}},
+            'headers': {'Authorization': 'token'},
+            'body': json.dumps({'action': 'PutItem', 'entry': 'bad'}),
+        }
+
+        with patch.object(home, '_fetch_user_identity', return_value={'email': 'user@example.com'}), \
+                patch.object(home, '_process_submission', return_value=('bad', False, 'Invalid domain')), \
+                patch.object(home, '_render_result', return_value='<html>fail</html>') as render_result:
+            response = home.handle_request(event, None)
+
+        self.assertEqual(response['body'], '<html>fail</html>')
+        render_result.assert_called_once_with('bad\n\nInvalid domain', False, 'token', 'submission')
+
+    def test_post_delete_item_success_renders_deletion_result(self):
+        event = {
+            'requestContext': {'http': {'method': 'POST'}},
+            'headers': {'Authorization': 'token'},
+            'body': json.dumps({'action': 'DeleteItem', 'entry': 'example.com'}),
+        }
+
+        with patch.object(home, '_fetch_user_identity', return_value={'email': 'user@example.com'}), \
+                patch.object(home, '_process_submission', return_value=('example.com', True, 'deleted')), \
+                patch.object(home, '_render_result', return_value='<html>deleted</html>') as render_result:
+            response = home.handle_request(event, None)
+
+        self.assertEqual(response['body'], '<html>deleted</html>')
+        render_result.assert_called_once_with('example.com', True, 'token', 'deletion')
+
+
+class WatchlistTests(unittest.TestCase):
+    def test_list_watchlist_domains_uses_osint_key_pattern(self):
+        class Table:
+            def __init__(self):
+                self.last_kwargs = None
+
+            def query(self, **_kwargs):
+                self.last_kwargs = _kwargs
+                return {
+                    'Items': [
+                        {'domain': 'example.com'},
+                    ]
+                }
+
+        table = Table()
+        domains = home.list_watchlist_domains(table, 'user@example.com')
+        self.assertEqual(domains, ['example.com'])
+        expression = str(table.last_kwargs.get('KeyConditionExpression', ''))
+        self.assertIn('OSINT#', expression)
+        self.assertIn('user@example.com', expression)
+
+    def test_process_submission_unknown_email(self):
+        domain, success, message = home.process_submission('example.com', 'unknown', 'PutItem')
+        self.assertFalse(success)
+        self.assertEqual(domain, 'example.com')
+        self.assertIn('identity', message.lower())
+
+    def test_ensure_user_record_puts_default_when_missing(self):
+        class UsersTable:
+            def __init__(self):
+                self.queries = []
+                self.puts = []
+
+            def query(self, **kwargs):
+                self.queries.append(kwargs)
+                return {'Items': []}
+
+            def put_item(self, Item):
+                self.puts.append(Item)
+
+        table = UsersTable()
+        home.ensure_user_record(table, 'user@example.com')  # pyright: ignore[reportPrivateUsage]
+
+        self.assertEqual(len(table.queries), 1)
+        self.assertEqual(len(table.puts), 1)
+        self.assertEqual(table.puts[0]['pk'], 'OSINT#')
+        self.assertEqual(table.puts[0]['sk'], 'OSINT#user@example.com#')
+        self.assertEqual(table.puts[0]['email'], 'user@example.com')
+        self.assertEqual(table.puts[0]['sponsor'], 'Basic User')
+        self.assertEqual(table.puts[0]['frequency'], 'Daily')
+        self.assertEqual(table.puts[0]['available'], 1)
+
+    def test_ensure_user_record_skips_put_when_exists(self):
+        class UsersTable:
+            def __init__(self):
+                self.put_calls = 0
+
+            def query(self, **_kwargs):
+                return {'Items': [{'pk': 'OSINT#', 'sk': 'OSINT#user@example.com#'}]}
+
+            def put_item(self, Item):
+                _ = Item
+                self.put_calls += 1
+
+        table = UsersTable()
+        home.ensure_user_record(table, 'user@example.com')  # pyright: ignore[reportPrivateUsage]
+        self.assertEqual(table.put_calls, 0)
+
+    def test_put_watchlist_domain_uses_expected_schema(self):
+        class WatchlistTable:
+            def __init__(self):
+                self.item = None
+
+            def put_item(self, Item):
+                self.item = Item
+
+        table = WatchlistTable()
+        home.put_watchlist_domain(table, 'user@example.com', 'example.com')  # pyright: ignore[reportPrivateUsage]
+
+        self.assertEqual(table.item['pk'], 'OSINT#')
+        self.assertEqual(table.item['sk'], 'OSINT#user@example.com#example.com#')
+        self.assertEqual(table.item['domain'], 'example.com')
+        self.assertEqual(table.item['email'], 'user@example.com')
+        self.assertEqual(table.item['sld'], 'example')
+        self.assertEqual(table.item['tld'], 'com')
+        self.assertIn('count', table.item)
+        self.assertIn('permutations', table.item)
+        self.assertEqual(table.item['count'], len(table.item['permutations']))
+        if table.item['permutations']:
+            first = table.item['permutations'][0]
+            self.assertIn('permutation', first)
+            self.assertEqual(first.get('enabled'), 'ON')
+
+    def test_process_submission_put_item_ensures_user_before_watchlist_put(self):
+        call_order = []
+
+        with patch.object(home, '_get_env_table', side_effect=[object(), object(), object()]), \
+                patch.object(home, '_tld_exists', return_value=True), \
+                patch.object(home, '_ensure_user_record', side_effect=lambda _table, _email: call_order.append('ensure')), \
+                patch.object(home, '_put_watchlist_domain', side_effect=lambda _table, _email, _domain: call_order.append('put')):
+            domain, success, message = home.process_submission('example.com', 'user@example.com', 'PutItem')
+
+        self.assertTrue(success)
+        self.assertEqual(domain, 'example.com')
+        self.assertEqual(message, 'Saved')
+        self.assertEqual(call_order, ['ensure', 'put'])
+
+
+class RenderFormTests(unittest.TestCase):
+    def test_render_form_with_empty_domains(self):
+        html = home.render_form('token', {'email': 'user@example.com', 'region': 'us-east-1'}, [], set())
+        self.assertIn('Gone Fishing!', html)
+        self.assertIn('user@example.com', html)
+        self.assertIn('us-east-1', html)
+        self.assertIn('Empty!', html)
+
+    def test_render_form_with_matched_slds_highlights(self):
+        html = home.render_form('token', {'email': 'user@example.com', 'region': 'us-east-1'}, ['example.com', 'test.com'], {'example'})
+        self.assertIn('matched-domain', html)
+
+    def test_render_form_includes_refresh_button(self):
+        html = home.render_form('token', {'email': 'user@example.com', 'region': 'us-east-1'}, ['example.com'], {'example'})
+        self.assertIn('<button class="refresh-button" type="button" title="Refresh Data" onclick="refreshCurrentView(event)">R</button>', html)
+
+    def test_render_form_toolbar_button_order_help_refresh_logoff(self):
+        html = home.render_form('token', {'email': 'user@example.com', 'region': 'us-east-1'}, ['example.com'], {'example'})
+        help_index = html.index('<button class="help-button" type="button" title="Lunker Help" onclick="toggleHelp()">?</button>')
+        refresh_index = html.index('<button class="refresh-button" type="button" title="Refresh Data" onclick="refreshCurrentView(event)">R</button>')
+        logoff_index = html.index('<button class="logoff-button" type="button" title="Cognito Log Off" onclick="logOff()">X</button>')
+        self.assertTrue(help_index < refresh_index < logoff_index)
+
+    def test_render_form_includes_refresh_current_view_logic(self):
+        html = home.render_form('token', {'email': 'user@example.com', 'region': 'us-east-1'}, ['example.com'], {'example'})
+        self.assertIn('async function refreshCurrentView(event) {', html)
+        self.assertIn('event.preventDefault();', html)
+        self.assertIn('event.stopPropagation();', html)
+        self.assertIn('if (refreshInFlight) {', html)
+        self.assertIn('refreshInFlight = true;', html)
+        self.assertIn('setRefreshButtonsDisabled(true);', html)
+        self.assertIn('refreshInFlight = false;', html)
+        self.assertIn('setRefreshButtonsDisabled(false);', html)
+        self.assertIn("if (activeView.name === 'domain' && activeView.domain) {", html)
+        self.assertIn('domainDetailsCache.delete(activeView.domain);', html)
+        self.assertIn('domainPermutationsCache.delete(activeView.domain);', html)
+        self.assertIn("if (activeView.name === 'permutations' && activeView.domain) {", html)
+        self.assertIn('await showPermutations(activeView.domain);', html)
+        self.assertIn("if (activeView.name === 'possibilities' && activeView.domain) {", html)
+        self.assertIn('await showPossibilities(activeView.domain);', html)
+        self.assertIn('await goHome();', html)
+
+    def test_render_form_fetch_uses_abort_controller(self):
+        html = home.render_form('token', {'email': 'user@example.com', 'region': 'us-east-1'}, ['example.com'], {'example'})
+        self.assertIn('domainSectionsAbortController = new AbortController();', html)
+        self.assertIn('domainPermutationsAbortController = new AbortController();', html)
+        self.assertIn('signal: requestController.signal,', html)
+        self.assertIn("if (err && err.name === 'AbortError') {", html)
+
+    def test_render_form_fetch_ignores_stale_response(self):
+        html = home.render_form('token', {'email': 'user@example.com', 'region': 'us-east-1'}, ['example.com'], {'example'})
+        self.assertIn('if (domainSectionsAbortController !== requestController) {', html)
+        self.assertIn('if (domainPermutationsAbortController !== requestController) {', html)
+
+
+class RenderResultTests(unittest.TestCase):
+    def test_render_result_success_submission(self):
+        html = home.render_result('Domain saved', success=True, authorization_header='token', operation='submission')
+        self.assertIn('Submission Successful', html)
+        self.assertIn('Domain saved', html)
+        self.assertIn('#166534', html)
+
+    def test_render_result_failure_submission(self):
+        html = home.render_result('Invalid domain', success=False, authorization_header='token', operation='submission')
+        self.assertIn('Submission Failed', html)
+        self.assertIn('Invalid domain', html)
+        self.assertIn('#b42318', html)
+
+    def test_render_result_failure_includes_refresh_button(self):
+        html = home.render_result('Invalid domain', success=False, authorization_header='token')
+        self.assertIn('<button class="refresh-button" type="button" title="Refresh Data" onclick="refreshCurrentView(event)">R</button>', html)
+
+    def test_render_result_refresh_stays_on_failure_result_view(self):
+        html = home.render_result('Invalid domain', success=False, authorization_header='token')
+        self.assertIn('function refreshCurrentView(event) {', html)
+        self.assertIn('event.preventDefault();', html)
+        self.assertIn('event.stopPropagation();', html)
+        self.assertIn('goHome();', html)
+        self.assertNotIn('window.location.reload();', html)
+
+
+class CreateHandlerTests(unittest.TestCase):
+    def test_create_handler_applies_configured_endpoints(self):
+        configured_handler = home.create_handler('api-url', 'logout-url', 'user-info-url')
+        captured = {}
+
+        def fake_handle_request(_event, _context):
+            captured['endpoints'] = (
+                home.API_ENDPOINT,
+                home.LOGOUT_ENDPOINT,
+                home.USER_INFO_ENDPOINT,
+            )
+            return {'statusCode': 200, 'body': 'ok', 'headers': {}}
+
+        with patch.object(home, '_handle_request', side_effect=fake_handle_request):
+            configured_handler({}, None)
+
+        self.assertEqual(captured['endpoints'], ('api-url', 'logout-url', 'user-info-url'))
+
+    def test_create_handler_restores_endpoints_after_exception(self):
+        old_api = home.API_ENDPOINT
+        old_logout = home.LOGOUT_ENDPOINT
+        old_user_info = home.USER_INFO_ENDPOINT
+        configured_handler = home.create_handler('api-url', 'logout-url', 'user-info-url')
+
+        with patch.object(home, '_handle_request', side_effect=RuntimeError('fail')):
+            with self.assertRaises(RuntimeError):
+                configured_handler({}, None)
+
+        self.assertEqual(home.API_ENDPOINT, old_api)
+        self.assertEqual(home.LOGOUT_ENDPOINT, old_logout)
+        self.assertEqual(home.USER_INFO_ENDPOINT, old_user_info)
+
+
+if __name__ == '__main__':
+    unittest.main()
