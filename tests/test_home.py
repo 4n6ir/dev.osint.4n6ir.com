@@ -238,7 +238,7 @@ class RenderFormTests(unittest.TestCase):
 
     def test_render_form_toolbar_button_order_help_refresh_logoff(self):
         html = home.render_form('token', {'email': 'user@example.com', 'region': 'us-east-1'}, ['example.com'], {'example'})
-        help_index = html.index('<button class="help-button" type="button" title="Lunker Help" onclick="toggleHelp()">?</button>')
+        help_index = html.index('<button class="help-button" type="button" title="OSINT Help" onclick="toggleHelp()">?</button>')
         refresh_index = html.index('<button class="refresh-button" type="button" title="Refresh Data" onclick="refreshCurrentView(event)">R</button>')
         logoff_index = html.index('<button class="logoff-button" type="button" title="Cognito Log Off" onclick="logOff()">X</button>')
         self.assertTrue(help_index < refresh_index < logoff_index)

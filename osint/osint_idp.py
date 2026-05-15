@@ -415,7 +415,10 @@ class OsintIdp(Stack):
             handler = 'auth.handler',
             environment = dict(
                 CREDENTIALS_SECRET_ARN = credentials.secret_arn,
-                HOME_ENDPOINT = f"https://{Config.API_DOMAIN}/home"
+                HOME_ENDPOINT = f"https://{Config.API_DOMAIN}/home",
+                COGNITO_DOMAIN = f"https://{Config.SUBDOMAIN}",
+                COGNITO_REDIRECT_URI = Config.COGNITO_REDIRECT_URI,
+                CDN_BASE_URL = Config.CDN_BASE_URL
             ),
             timeout = Duration.seconds(30),
             memory_size = 256,
@@ -445,7 +448,10 @@ class OsintIdp(Stack):
             code = _lambda.Code.from_asset('root'),
             handler = 'root.handler',
             environment = dict(
-                CLIENT_ID = appclient.user_pool_client_id
+                CLIENT_ID = appclient.user_pool_client_id,
+                COGNITO_DOMAIN = f"https://{Config.SUBDOMAIN}",
+                COGNITO_REDIRECT_URI = Config.COGNITO_REDIRECT_URI,
+                CDN_BASE_URL = Config.CDN_BASE_URL
             ),
             timeout = Duration.seconds(3),
             memory_size = 128,

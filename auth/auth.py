@@ -5,8 +5,6 @@ import os
 import requests
 from urllib.parse import parse_qs, urlencode
 
-from config import Config
-
 _secrets = boto3.client('secretsmanager')
 
 
@@ -16,9 +14,16 @@ def _get_credentials() -> tuple[str, str]:
     payload = json.loads(response['SecretString'])
     return payload['CLIENT_ID'], payload['CLIENT_SECRET']
 
-def handler(event, _context):
 
-    cognito_domain = f"https://{Config.SUBDOMAIN}"
+def _get_runtime_config() -> tuple[str, str, str]:
+    return (
+        os.environ['COGNITO_DOMAIN'],
+        os.environ['COGNITO_REDIRECT_URI'],
+        os.environ['CDN_BASE_URL']
+    )
+
+def handler(event, _context):
+    cognito_domain, redirect_uri, cdn_base_url = _get_runtime_config()
 
     client_id, client_secret = _get_credentials()
     query = parse_qs(event.get('rawQueryString', ''), keep_blank_values=False)
@@ -30,7 +35,7 @@ def handler(event, _context):
             + '/logout?'
             + urlencode({
                 'client_id': client_id,
-                'logout_uri': Config.COGNITO_REDIRECT_URI
+                'logout_uri': redirect_uri
             })
         )
         return {
@@ -50,7 +55,7 @@ def handler(event, _context):
             'client_id': client_id,
             'response_type': 'code',
             'scope': 'openid',
-            'redirect_uri': Config.COGNITO_REDIRECT_URI
+            'redirect_uri': redirect_uri
         })
     )
     html = '''<!DOCTYPE html>
@@ -196,39 +201,39 @@ def handler(event, _context):
     </style>
 </head>
 <body>
-    <section id="lunker-help" class="help-modal-overlay" aria-hidden="true" aria-live="polite">
-        <div class="help-modal" role="dialog" aria-modal="true" aria-label="Lunker Help">
-            <h2 style="text-align:center">Lunker Help</h2>
+    <section id="osint-help" class="help-modal-overlay" aria-hidden="true" aria-live="polite">
+        <div class="help-modal" role="dialog" aria-modal="true" aria-label="OSINT Help">
+            <h2 style="text-align:center">OSINT Help</h2>
             <ol class="help-steps">
                 <li>
                     <span>Click Login</span>
                     Click the <b>Log In</b> button on this page to begin the sign-in process.
-                    <img src="https://cdn.lukach.io/help/root.png" alt="Click Login">
+                    <img src="https://cdn.4n6ir.com/help/root.png" alt="Click Login">
                 </li>
                 <li>
                     <span>Enter Email Address</span>
                     Type the email address associated with your account and click <b>Next</b>.
-                    <img src="https://cdn.lukach.io/help/signin.png" alt="Enter Email Address">
+                    <img src="https://cdn.4n6ir.com/help/signin.png" alt="Enter Email Address">
                 </li>
                 <li>
                     <span>Enter the Code sent to your Email</span>
                     Check your inbox for a one-time code. Enter it to sign in and click <b>Continue</b> — no password required.
-                    <img src="https://cdn.lukach.io/help/passwordless.png" alt="Enter One-Time Code">
+                    <img src="https://cdn.4n6ir.com/help/passwordless.png" alt="Enter One-Time Code">
                 </li>
                 <li>
                     <span>Successful Login Redirects Automatically</span>
                     After a valid code is accepted, you will be redirected back to the application automatically.
-                    <img src="https://cdn.lukach.io/help/login-success.png" alt="Successful Login">
+                    <img src="https://cdn.4n6ir.com/help/login-success.png" alt="Successful Login">
                 </li>
                 <li>
                     <span>Failed Login returns to Sign-In</span>
                     If the code is invalid or expired, you will be returned to the sign-in page to try again.
-                    <img src="https://cdn.lukach.io/help/login-failure.png" alt="Failed Login">
+                    <img src="https://cdn.4n6ir.com/help/login-failure.png" alt="Failed Login">
                 </li>
                 <li>
                     <span>First Login View</span>
                     On your first successful login you will see the regional fishing grounds landing page.
-                    <img src="https://cdn.lukach.io/help/first-login.png" alt="First Login View">
+                    <img src="https://cdn.4n6ir.com/help/first-login.png" alt="First Login View">
                 </li>
             </ol>
             <div style="text-align:center">
@@ -237,32 +242,32 @@ def handler(event, _context):
         </div>
     </section>
     <main>
-        <button class="help-button" type="button" title="Lunker Help" onclick="toggleHelp()">?</button>
-        <img src="https://cdn.lukach.io/nofishing.png" alt="No Fishing Logo">
+        <button class="help-button" type="button" title="OSINT Help" onclick="toggleHelp()">?</button>
+        <img src="https://cdn.4n6ir.com/nofishing.png" alt="No Fishing Logo">
         <a href="{login_url}">Log In</a>
     </main>
     <script>
         function toggleHelp() {
-            const modal = document.getElementById('lunker-help');
+            const modal = document.getElementById('osint-help');
             modal.classList.toggle('open');
             document.body.classList.toggle('modal-open', modal.classList.contains('open'));
         }
 
         function closeHelp() {
-            const modal = document.getElementById('lunker-help');
+            const modal = document.getElementById('osint-help');
             modal.classList.remove('open');
             document.body.classList.remove('modal-open');
         }
 
         window.addEventListener('click', function(event) {
-            const modal = document.getElementById('lunker-help');
+            const modal = document.getElementById('osint-help');
             if (event.target === modal) {
                 closeHelp();
             }
         });
     </script>
 </body>
-</html>'''.replace('{login_url}', login_url)
+</html>'''.replace('{login_url}', login_url).replace('https://cdn.4n6ir.com', cdn_base_url)
 
     auth_code = query.get('code', [None])[0]
     if auth_code:
@@ -278,12 +283,12 @@ def handler(event, _context):
             data = {
                 'code': auth_code,
                 'grant_type': 'authorization_code',
-                'redirect_uri': Config.COGNITO_REDIRECT_URI
+                'redirect_uri': redirect_uri
             }
             response = requests.post(url, headers=headers, data=data, timeout=5)
             if response.status_code == 200 and 'id_token' in response.json():
                 code = 200
-                tokens = response.json()
+                access_token = response.json()['access_token']
                 home_endpoint = os.getenv('HOME_ENDPOINT', 'https://dev.osint.4n6ir.com/home')
                 html = '''<!DOCTYPE html>
 <html lang="en">
@@ -415,46 +420,46 @@ def handler(event, _context):
         }
     </style>
     <script>
-        const headers = { 'Authorization': 'Bearer ' + tokens['access_token'] };
+        const headers = { 'Authorization': 'Bearer ' + '{access_token}' };
         fetch('{home_endpoint_url}', { headers: headers })
             .then(response => response.text())
             .then(data => { document.write(data); });
     </script>
 </head>
 <body>
-    <section id="lunker-help" class="help-modal-overlay" aria-hidden="true" aria-live="polite">
-        <div class="help-modal" role="dialog" aria-modal="true" aria-label="Lunker Help">
-            <h2>Lunker Help - Invite Only</h2>
+    <section id="osint-help" class="help-modal-overlay" aria-hidden="true" aria-live="polite">
+        <div class="help-modal" role="dialog" aria-modal="true" aria-label="OSINT Help">
+            <h2>OSINT Help - Invite Only</h2>
             <ol class="help-steps">
                 <li>
                     <span>Click Login</span>
                     Click the <b>Log In</b> button on this page to begin the sign-in process.
-                    <img src="https://cdn.lukach.io/help/root.png" alt="Click Login">
+                    <img src="https://cdn.4n6ir.com/help/root.png" alt="Click Login">
                 </li>
                 <li>
                     <span>Enter Email Address</span>
                     Type the email address associated with your invite and click <b>Continue</b>.
-                    <img src="https://cdn.lukach.io/help/signin.png" alt="Enter Email Address">
+                    <img src="https://cdn.4n6ir.com/help/signin.png" alt="Enter Email Address">
                 </li>
                 <li>
                     <span>Enter the Code Sent to Your Email</span>
                     Check your inbox for a one-time code. Enter it to sign in — no password required.
-                    <img src="https://cdn.lukach.io/help/passwordless.png" alt="Enter One-Time Code">
+                    <img src="https://cdn.4n6ir.com/help/passwordless.png" alt="Enter One-Time Code">
                 </li>
                 <li>
                     <span>Successful Login Redirects Automatically</span>
                     After a valid code is accepted, you will be redirected back to the app automatically.
-                    <img src="https://cdn.lukach.io/help/login-success.png" alt="Successful Login">
+                    <img src="https://cdn.4n6ir.com/help/login-success.png" alt="Successful Login">
                 </li>
                 <li>
                     <span>Failed Login Returns to Sign-In</span>
                     If the code is invalid or expired, you will be returned to the sign-in page to try again.
-                    <img src="https://cdn.lukach.io/help/login-failure.png" alt="Failed Login">
+                    <img src="https://cdn.4n6ir.com/help/login-failure.png" alt="Failed Login">
                 </li>
                 <li>
                     <span>First Login View</span>
                     On your first successful login you will see the regional fishing grounds landing page.
-                    <img src="https://cdn.lukach.io/help/first-login.png" alt="First Login View">
+                    <img src="https://cdn.4n6ir.com/help/first-login.png" alt="First Login View">
                 </li>
             </ol>
             <div style="text-align:center">
@@ -463,32 +468,32 @@ def handler(event, _context):
         </div>
     </section>
     <main>
-        <button class="help-button" type="button" title="Lunker Help" onclick="toggleHelp()">?</button>
-        <img src="https://cdn.lukach.io/lunker.png" alt="Lunker Logo">
+        <button class="help-button" type="button" title="OSINT Help" onclick="toggleHelp()">?</button>
+        <img src="https://cdn.4n6ir.com/lunker.png" alt="OSINT Logo">
         <h1>Happy Fishing!</h1>
     </main>
     <script>
         function toggleHelp() {
-            const modal = document.getElementById('lunker-help');
+            const modal = document.getElementById('osint-help');
             modal.classList.toggle('open');
             document.body.classList.toggle('modal-open', modal.classList.contains('open'));
         }
 
         function closeHelp() {
-            const modal = document.getElementById('lunker-help');
+            const modal = document.getElementById('osint-help');
             modal.classList.remove('open');
             document.body.classList.remove('modal-open');
         }
 
         window.addEventListener('click', function(event) {
-            const modal = document.getElementById('lunker-help');
+            const modal = document.getElementById('osint-help');
             if (event.target === modal) {
                 closeHelp();
             }
         });
     </script>
 </body>
-</html>'''.format(home_endpoint_url=home_endpoint)
+</html>'''.replace('{home_endpoint_url}', home_endpoint).replace('{access_token}', access_token).replace('https://cdn.4n6ir.com', cdn_base_url)
 
     return {
         'statusCode': code,

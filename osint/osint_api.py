@@ -74,11 +74,6 @@ class OsintApi(Stack):
             api_name = Config.API_GATEWAY_NAME,
             default_domain_mapping = _apigw.DomainMappingOptions(
                 domain_name = domain_name
-            ),
-            cors_preflight = _apigw.CorsPreflightOptions(
-                allow_origins = ['*'],
-                allow_methods = [_apigw.CorsHttpMethod.ANY],
-                allow_headers = ['Content-Type', 'Authorization']
             )
         )
 
@@ -107,8 +102,7 @@ class OsintApi(Stack):
             integration = _integrations.HttpLambdaIntegration(
                 'rootintegration',
                 root_lambda
-            ),
-            authorizer = http_authorizer
+            )
         )
 
         # GET /auth

@@ -10,6 +10,7 @@ class Config:
     GITHUB_OWNER = "4n6ir"
     GITHUB_REPO = "dev.osint.4n6ir.com"
     GITHUB_URL = f"https://github.com/{GITHUB_OWNER}/{GITHUB_REPO}"
+    CDN_BASE_URL = "https://cdn.4n6ir.com"
 
     # CDK Settings
     CDK_QUALIFIER = "lukach"
@@ -54,4 +55,4 @@ class Config:
     COGNITO_USER_POOL_NAME = "osint"
     COGNITO_APP_CLIENT_NAME = "osint"
     COGNITO_FROM_EMAIL = "hello@4n6ir.com"
-    COGNITO_REDIRECT_URI = f"https://{SUBDOMAIN}/auth"
+    COGNITO_REDIRECT_URI = f"https://{API_DOMAIN}/auth"
