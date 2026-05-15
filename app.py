@@ -24,6 +24,7 @@ from osint.domains.osint_phishtank import OsintPhishTank
 from osint.osint_s3 import OsintS3
 from osint.domains.osint_shadowwhisperer import OsintShadowWhisperer
 from osint.osint_sqlite import OsintSqlite
+from osint.osint_unzip import OsintUnzip
 from osint.domains.osint_stevenblack import OsintStevenBlack
 from osint.domains.osint_threatfox import OsintThreatFox
 from osint.domains.osint_threatview import OsintThreatView
@@ -100,6 +101,20 @@ sqlite_stack = OsintSqlite(
         qualifier = Config.CDK_QUALIFIER
     )
 )
+
+unzip_stack = OsintUnzip(
+    app, 'OsintUnzip',
+    zipped_queue = s3_stack.zipped_queue,
+    env = cdk.Environment(
+        account = os.getenv('CDK_DEFAULT_ACCOUNT'),
+        region = Config.IDP_REGION
+    ),
+    synthesizer = cdk.DefaultStackSynthesizer(
+        qualifier = Config.CDK_QUALIFIER
+    )
+)
+
+unzip_stack.add_dependency(s3_stack)
 
 download_stack = OsintDownload(
     app, 'OsintDownload',

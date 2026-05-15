@@ -24,12 +24,28 @@ class OsintS3(Stack):
             retention_period=Duration.days(14),
         )
 
+        zipped_dlq = _sqs.Queue(
+            self, 'zippeddlq',
+            queue_name=f'osint-unzip-dlq-{region}',
+            retention_period=Duration.days(14),
+        )
+
         download_event_queue = _sqs.Queue(
             self, 'sqlqueue',
             queue_name=f'osint-sqlite-{region}',
             dead_letter_queue=_sqs.DeadLetterQueue(
                 max_receive_count=3,
                 queue=dlq,
+            ),
+            visibility_timeout=Duration.minutes(30),
+        )
+
+        zipped_event_queue = _sqs.Queue(
+            self, 'zipqueue',
+            queue_name=f'osint-unzip-{region}',
+            dead_letter_queue=_sqs.DeadLetterQueue(
+                max_receive_count=3,
+                queue=zipped_dlq,
             ),
             visibility_timeout=Duration.minutes(30),
         )
@@ -47,11 +63,10 @@ class OsintS3(Stack):
                 versioned=False,
             )
 
-            if namespace == 'domains' or namespace == 'addresses':
-                bucket.add_lifecycle_rule(
-                    expiration=Duration.days(1),
-                    noncurrent_version_expiration=Duration.days(1),
-                )
+            bucket.add_lifecycle_rule(
+                expiration=Duration.days(1),
+                noncurrent_version_expiration=Duration.days(1),
+            )
 
             if namespace == 'download':
                 bucket.add_event_notification(
@@ -60,4 +75,12 @@ class OsintS3(Stack):
                     _s3.NotificationKeyFilter(suffix='.csv'),
                 )
 
+            if namespace == 'zipped':
+                bucket.add_event_notification(
+                    _s3.EventType.OBJECT_CREATED,
+                    _s3n.SqsDestination(zipped_event_queue),
+                    _s3.NotificationKeyFilter(suffix='.zip'),
+                )
+
         self.download_queue = download_event_queue
+        self.zipped_queue = zipped_event_queue

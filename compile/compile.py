@@ -1,4 +1,5 @@
 import json
+import logging
 import os
 import shutil
 import tempfile
@@ -10,6 +11,7 @@ from botocore.exceptions import ClientError  # pyright: ignore[reportMissingImpo
 
 S3_CLIENT = boto3.client('s3')
 CHUNK_LINE_LIMIT = int(os.getenv('CHUNK_LINE_LIMIT', '200000'))
+LOGGER = logging.getLogger(__name__)
 
 
 def _dir_size_bytes(path: str) -> int:
@@ -208,56 +210,70 @@ def _upload_compiled_csv(path: str, bucket_name: str) -> str:
 
 def handler(event, context):
 	_ = (event, context)
-
-	domains_bucket = os.environ['S3_DOMAINS_BUCKET']
-	download_bucket = os.environ['S3_DOWNLOAD_BUCKET']
-
-	keys = _list_domain_keys(domains_bucket)
-	print(f'Files found in domains bucket: {len(keys)}')
-
-	grouped_keys = _build_grouped_keys(keys)
+	domains_bucket = os.environ.get('S3_DOMAINS_BUCKET', '')
+	download_bucket = os.environ.get('S3_DOWNLOAD_BUCKET', '')
+	keys: list[str] = []
+	grouped_keys: dict[str, list[str]] = {}
 	count_before = 0
 	total_missing_keys_skipped = 0
 
-	with tempfile.TemporaryDirectory(dir='/tmp') as tmpdir:
-		_log_tmp_usage(tmpdir, 'start')
+	try:
+		keys = _list_domain_keys(domains_bucket)
+		print(f'Files found in domains bucket: {len(keys)}')
 
-		global_stage_path = os.path.join(tmpdir, 'global-stage.txt')
-		global_merge_path = os.path.join(tmpdir, 'global-stage.merge.txt')
-		with open(global_stage_path, 'w', encoding='utf-8') as _:
-			pass
+		grouped_keys = _build_grouped_keys(keys)
 
-		for source, source_keys in sorted(grouped_keys.items()):
-			staged_source_path, source_count_before, source_skipped_missing = _stage_source(
-				domains_bucket,
-				source,
-				source_keys,
-				tmpdir,
-			)
-			count_before += source_count_before
-			total_missing_keys_skipped += source_skipped_missing
-			print(
-				f'Staged source {source}: {source_count_before} lines before dedupe '
-				f'({source_skipped_missing} missing keys skipped)'
-			)
+		with tempfile.TemporaryDirectory(dir='/tmp') as tmpdir:
+			_log_tmp_usage(tmpdir, 'start')
 
-			_ = _merge_two_sorted_files(global_stage_path, staged_source_path, global_merge_path)
-			os.replace(global_merge_path, global_stage_path)
-			os.remove(staged_source_path)
-			_log_tmp_usage(tmpdir, f'after-merge-source-{source}')
+			global_stage_path = os.path.join(tmpdir, 'global-stage.txt')
+			global_merge_path = os.path.join(tmpdir, 'global-stage.merge.txt')
+			with open(global_stage_path, 'w', encoding='utf-8') as _:
+				pass
 
-		final_path = os.path.join(tmpdir, 'osint.csv')
-		count_after = _count_lines(global_stage_path)
-		os.replace(global_stage_path, final_path)
-		_log_tmp_usage(tmpdir, 'before-upload')
+			for source, source_keys in sorted(grouped_keys.items()):
+				staged_source_path, source_count_before, source_skipped_missing = _stage_source(
+					domains_bucket,
+					source,
+					source_keys,
+					tmpdir,
+				)
+				count_before += source_count_before
+				total_missing_keys_skipped += source_skipped_missing
+				print(
+					f'Staged source {source}: {source_count_before} lines before dedupe '
+					f'({source_skipped_missing} missing keys skipped)'
+				)
 
-		print(f'Count before unique/sort: {count_before}')
-		print(f'Count after unique/sort: {count_after}')
-		print(f'Missing keys skipped during staging: {total_missing_keys_skipped}')
+				_ = _merge_two_sorted_files(global_stage_path, staged_source_path, global_merge_path)
+				os.replace(global_merge_path, global_stage_path)
+				os.remove(staged_source_path)
+				_log_tmp_usage(tmpdir, f'after-merge-source-{source}')
 
-		output_key = _upload_compiled_csv(final_path, download_bucket)
-		_log_tmp_usage(tmpdir, 'after-upload')
-	print(f'Compiled output: s3://{download_bucket}/{output_key}')
+			final_path = os.path.join(tmpdir, 'osint.csv')
+			count_after = _count_lines(global_stage_path)
+			os.replace(global_stage_path, final_path)
+			_log_tmp_usage(tmpdir, 'before-upload')
+
+			print(f'Count before unique/sort: {count_before}')
+			print(f'Count after unique/sort: {count_after}')
+			print(f'Missing keys skipped during staging: {total_missing_keys_skipped}')
+
+			output_key = _upload_compiled_csv(final_path, download_bucket)
+			_log_tmp_usage(tmpdir, 'after-upload')
+		print(f'Compiled output: s3://{download_bucket}/{output_key}')
+	except Exception:
+		LOGGER.exception(
+			'ERROR Compile failed. domains_bucket=%s download_bucket=%s keys_found=%d grouped_sources=%d '
+			'count_before=%d missing_keys_skipped=%d',
+			domains_bucket,
+			download_bucket,
+			len(keys),
+			len(grouped_keys),
+			count_before,
+			total_missing_keys_skipped,
+		)
+		raise
 
 	return {
 		'statusCode': 200,

@@ -21,6 +21,7 @@ class OsintDb(Stack):
             'monthlyremove',
             'monthlyupdate',
             'osint',
+            'subscription',
             'state',
             'tld',
             'users',
