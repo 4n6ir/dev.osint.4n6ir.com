@@ -31,6 +31,8 @@ from osint.domains.osint_threatfox import OsintThreatFox
 from osint.domains.osint_threatview import OsintThreatView
 from osint.domains.osint_ultimatehosts import OsintUltimateHosts
 from osint.domains.osint_urlhaus import OsintUrlHaus
+from osint.osint_home import OsintHome
+from osint.osint_api import OsintApi
 
 app = cdk.App()
 
@@ -42,10 +44,11 @@ dns_stack = OsintDns(
     ),
     synthesizer = cdk.DefaultStackSynthesizer(
         qualifier = Config.CDK_QUALIFIER
-    )
+    ),
+    cross_region_references = True
 )
 
-OsintLayers(
+layers_stack = OsintLayers(
     app, 'OsintLayers',
     env = cdk.Environment(
         account = os.getenv('CDK_DEFAULT_ACCOUNT'),
@@ -66,8 +69,39 @@ idp_stack = OsintIdp(
         qualifier = Config.CDK_QUALIFIER
     )
 )
-
+idp_stack.add_dependency(layers_stack)
 idp_stack.add_dependency(dns_stack)
+
+home_stack = OsintHome(
+    app, 'OsintHome',
+    env = cdk.Environment(
+        account = os.getenv('CDK_DEFAULT_ACCOUNT'),
+        region = Config.IDP_REGION
+    ),
+    synthesizer = cdk.DefaultStackSynthesizer(
+        qualifier = Config.CDK_QUALIFIER
+    )
+)
+home_stack.add_dependency(layers_stack)
+
+api_stack = OsintApi(
+    app, 'OsintApi',
+    dns_stack = dns_stack,
+    auth_lambda = idp_stack.auth,
+    home_lambda = home_stack.home,
+    root_lambda = idp_stack.root,
+    env = cdk.Environment(
+        account = os.getenv('CDK_DEFAULT_ACCOUNT'),
+        region = Config.IDP_REGION
+    ),
+    synthesizer = cdk.DefaultStackSynthesizer(
+        qualifier = Config.CDK_QUALIFIER
+    ),
+    cross_region_references = True
+)
+api_stack.add_dependency(idp_stack)
+api_stack.add_dependency(home_stack)
+api_stack.add_dependency(dns_stack)
 
 db_stack = OsintDb(
     app, 'OsintDb',
@@ -91,6 +125,7 @@ tld_stack = OsintTld(
     )
 )
 
+tld_stack.add_dependency(layers_stack)
 tld_stack.add_dependency(db_stack)
 
 s3_stack = OsintS3(
@@ -141,6 +176,7 @@ download_stack = OsintDownload(
     )
 )
 
+download_stack.add_dependency(layers_stack)
 download_stack.add_dependency(s3_stack)
 
 compile_stack = OsintCompile(
@@ -167,6 +203,7 @@ c2intelfeeds_stack = OsintC2IntelFeeds(
     )
 )
 
+c2intelfeeds_stack.add_dependency(layers_stack)
 c2intelfeeds_stack.add_dependency(s3_stack)
 
 certpl_stack = OsintCertPl(
@@ -180,6 +217,7 @@ certpl_stack = OsintCertPl(
     )
 )
 
+certpl_stack.add_dependency(layers_stack)
 certpl_stack.add_dependency(s3_stack)
 
 disposableemails_stack = OsintDisposableEmails(
@@ -193,6 +231,7 @@ disposableemails_stack = OsintDisposableEmails(
     )
 )
 
+disposableemails_stack.add_dependency(layers_stack)
 disposableemails_stack.add_dependency(s3_stack)
 
 inversiondnsbl_stack = OsintInversionDnsbl(
@@ -206,6 +245,7 @@ inversiondnsbl_stack = OsintInversionDnsbl(
     )
 )
 
+inversiondnsbl_stack.add_dependency(layers_stack)
 inversiondnsbl_stack.add_dependency(s3_stack)
 
 onehosts_stack = OsintOneHosts(
@@ -219,6 +259,7 @@ onehosts_stack = OsintOneHosts(
     )
 )
 
+onehosts_stack.add_dependency(layers_stack)
 onehosts_stack.add_dependency(s3_stack)
 
 hagezi_stack = OsintHagezi(
@@ -232,6 +273,7 @@ hagezi_stack = OsintHagezi(
     )
 )
 
+hagezi_stack.add_dependency(layers_stack)
 hagezi_stack.add_dependency(s3_stack)
 
 oisd_stack = OsintOisd(
@@ -245,6 +287,7 @@ oisd_stack = OsintOisd(
     )
 )
 
+oisd_stack.add_dependency(layers_stack)
 oisd_stack.add_dependency(s3_stack)
 
 openphish_stack = OsintOpenPhish(
@@ -258,6 +301,7 @@ openphish_stack = OsintOpenPhish(
     )
 )
 
+openphish_stack.add_dependency(layers_stack)
 openphish_stack.add_dependency(s3_stack)
 
 phishingarmy_stack = OsintPhishingArmy(
@@ -271,6 +315,7 @@ phishingarmy_stack = OsintPhishingArmy(
     )
 )
 
+phishingarmy_stack.add_dependency(layers_stack)
 phishingarmy_stack.add_dependency(s3_stack)
 
 phishtank_stack = OsintPhishTank(
@@ -284,6 +329,7 @@ phishtank_stack = OsintPhishTank(
     )
 )
 
+phishtank_stack.add_dependency(layers_stack)
 phishtank_stack.add_dependency(s3_stack)
 
 threatfox_stack = OsintThreatFox(
@@ -297,6 +343,7 @@ threatfox_stack = OsintThreatFox(
     )
 )
 
+threatfox_stack.add_dependency(layers_stack)
 threatfox_stack.add_dependency(s3_stack)
 
 threatview_stack = OsintThreatView(
@@ -310,6 +357,7 @@ threatview_stack = OsintThreatView(
     )
 )
 
+threatview_stack.add_dependency(layers_stack)
 threatview_stack.add_dependency(s3_stack)
 
 ultimatehosts_stack = OsintUltimateHosts(
@@ -323,6 +371,7 @@ ultimatehosts_stack = OsintUltimateHosts(
     )
 )
 
+ultimatehosts_stack.add_dependency(layers_stack)
 ultimatehosts_stack.add_dependency(s3_stack)
 
 urlhaus_stack = OsintUrlHaus(
@@ -336,6 +385,7 @@ urlhaus_stack = OsintUrlHaus(
     )
 )
 
+urlhaus_stack.add_dependency(layers_stack)
 urlhaus_stack.add_dependency(s3_stack)
 
 shadowwhisperer_stack = OsintShadowWhisperer(
@@ -349,6 +399,7 @@ shadowwhisperer_stack = OsintShadowWhisperer(
     )
 )
 
+shadowwhisperer_stack.add_dependency(layers_stack)
 shadowwhisperer_stack.add_dependency(s3_stack)
 
 stevenblack_stack = OsintStevenBlack(
@@ -362,6 +413,7 @@ stevenblack_stack = OsintStevenBlack(
     )
 )
 
+stevenblack_stack.add_dependency(layers_stack)
 stevenblack_stack.add_dependency(s3_stack)
 
 OsintOidc(

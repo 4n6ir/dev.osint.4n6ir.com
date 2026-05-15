@@ -25,7 +25,7 @@ class OsintPhishTank(Stack):
 
         layer = _ssm.StringParameter.from_string_parameter_attributes(
             self, 'layer',
-            parameter_name='/layer/requests'
+            parameter_name=Config.REQUESTS_LAYER_PARAM
         )
 
         requests = _lambda.LayerVersion.from_layer_version_arn(
@@ -87,7 +87,7 @@ class OsintPhishTank(Stack):
             'event',
             schedule=_events.Schedule.cron(
                 minute='0',
-                hour='*/8',
+                hour='*',
                 month='*',
                 week_day='*',
                 year='*',

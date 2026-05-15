@@ -516,6 +516,7 @@ def _ensure_user_record(table, email):
             'sponsor': 'Basic User',
             'frequency': 'Daily',
             'available': 1,
+            'limit': 100,
         }
     )
 

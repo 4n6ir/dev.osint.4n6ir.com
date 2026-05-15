@@ -1,0 +1,72 @@
+from aws_cdk import (
+    Duration,
+    RemovalPolicy,
+    Stack,
+    aws_iam as _iam,
+    aws_lambda as _lambda,
+    aws_logs as _logs,
+    aws_ssm as _ssm
+)
+
+from constructs import Construct
+from config import Config
+
+class OsintHome(Stack):
+
+    def __init__(self, scope: Construct, construct_id: str, **kwargs) -> None:
+        super().__init__(scope, construct_id, **kwargs)
+
+        # Requests layer
+        layer = _ssm.StringParameter.from_string_parameter_attributes(
+            self, 'layer',
+            parameter_name = Config.REQUESTS_LAYER_PARAM
+        )
+
+        requests = _lambda.LayerVersion.from_layer_version_arn(
+            self, 'requests',
+            layer_version_arn = layer.string_value
+        )
+
+        # IAM Role
+        role = _iam.Role(
+            self, 'role',
+            assumed_by = _iam.ServicePrincipal(
+                'lambda.amazonaws.com'
+            )
+        )
+
+        role.add_managed_policy(
+            _iam.ManagedPolicy.from_aws_managed_policy_name(
+                'service-role/AWSLambdaBasicExecutionRole'
+            )
+        )
+
+        # Home Lambda Function
+        home = _lambda.Function(
+            self, 'home',
+            runtime = _lambda.Runtime.PYTHON_3_13,
+            architecture = _lambda.Architecture.ARM_64,
+            code = _lambda.Code.from_asset('home'),
+            handler = 'home.handler',
+            environment = dict(
+                API_ENDPOINT = f"https://{Config.API_DOMAIN}",
+                LOGOUT_ENDPOINT = f"https://{Config.SUBDOMAIN}/logout",
+                USER_INFO_ENDPOINT = f"https://{Config.SUBDOMAIN}/oauth2/userInfo"
+            ),
+            timeout = Duration.seconds(30),
+            memory_size = 256,
+            role = role,
+            layers = [
+                requests
+            ]
+        )
+
+        self.homelogs = _logs.LogGroup(
+            self, 'homelogs',
+            log_group_name = '/aws/lambda/' + home.function_name,
+            retention = _logs.RetentionDays.ONE_WEEK,
+            removal_policy = RemovalPolicy.DESTROY
+        )
+
+        # Export lambda for API stack attachment
+        self.home = home

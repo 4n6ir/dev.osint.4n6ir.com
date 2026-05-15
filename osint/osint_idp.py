@@ -27,7 +27,7 @@ class OsintIdp(Stack):
 
         layer = _ssm.StringParameter.from_string_parameter_attributes(
             self, 'layer',
-            parameter_name = '/layer/requests'
+            parameter_name = Config.REQUESTS_LAYER_PARAM
         )
 
         requests = _lambda.LayerVersion.from_layer_version_arn(
@@ -414,7 +414,8 @@ class OsintIdp(Stack):
             code = _lambda.Code.from_asset('auth'),
             handler = 'auth.handler',
             environment = dict(
-                CREDENTIALS_SECRET_ARN = credentials.secret_arn
+                CREDENTIALS_SECRET_ARN = credentials.secret_arn,
+                HOME_ENDPOINT = f"https://{Config.API_DOMAIN}/home"
             ),
             timeout = Duration.seconds(30),
             memory_size = 256,
@@ -430,6 +431,10 @@ class OsintIdp(Stack):
             retention = _logs.RetentionDays.ONE_WEEK,
             removal_policy = RemovalPolicy.DESTROY
         )
+
+        # Export lambdas for API stack attachment
+        self.auth = auth
+
 
     ### ROOT LAMBDA FUNCTION ###
 
@@ -453,3 +458,8 @@ class OsintIdp(Stack):
             retention = _logs.RetentionDays.ONE_WEEK,
             removal_policy = RemovalPolicy.DESTROY
         )
+
+        # Export root lambda for API stack attachment
+        self.root = root
+
+        # Home lambda is not created here; should be created and attached in app.py if needed

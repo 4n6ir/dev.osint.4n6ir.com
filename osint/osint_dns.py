@@ -56,12 +56,8 @@ class OsintDns(Stack):
             query_logs_log_group_arn = logs.log_group_arn
         )
 
-        # Cognito custom domains require the parent domain to resolve via an A record.
-        self.apex = _route53.ARecord(
-            self, 'apex',
-            zone = hostzone,
-            target = _route53.RecordTarget.from_ip_addresses(Config.ROUTE53_APEX_IP)
-        )
+        # Export hosted zone for use by API and IDP stacks
+        self.hostzone = hostzone
 
     ### ACM CERTIFICATE ###
 
@@ -70,6 +66,9 @@ class OsintDns(Stack):
             domain_name = Config.SUBDOMAIN,
             validation = _acm.CertificateValidation.from_dns(hostzone)
         )
+
+        # Export ACM certificate for use by API stack
+        self.acm = acm
 
     ### PARAMETER ###
 

@@ -284,6 +284,7 @@ def handler(event, _context):
             if response.status_code == 200 and 'id_token' in response.json():
                 code = 200
                 tokens = response.json()
+                home_endpoint = os.getenv('HOME_ENDPOINT', 'https://dev.osint.4n6ir.com/home')
                 html = '''<!DOCTYPE html>
 <html lang="en">
 <head>
@@ -414,8 +415,8 @@ def handler(event, _context):
         }
     </style>
     <script>
-        const headers = { 'Authorization': 'Bearer ''' + tokens['access_token'] + '''' };
-        fetch('https://use1.api.lukach.io/home', { headers: headers })
+        const headers = { 'Authorization': 'Bearer ' + tokens['access_token'] };
+        fetch('{home_endpoint_url}', { headers: headers })
             .then(response => response.text())
             .then(data => { document.write(data); });
     </script>
@@ -487,7 +488,7 @@ def handler(event, _context):
         });
     </script>
 </body>
-</html>'''
+</html>'''.format(home_endpoint_url=home_endpoint)
 
     return {
         'statusCode': code,
