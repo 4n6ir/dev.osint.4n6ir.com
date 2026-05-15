@@ -20,6 +20,15 @@ def extract_sld(domain):
     return parts[-2]
 
 
+def extract_tld(domain):
+    hostname = domain.strip().strip('.').lower()
+    parts = [part for part in hostname.split('.') if part]
+
+    if len(parts) >= 1:
+        return parts[-1]
+    return ''
+
+
 def handler(event, context):
 
     count = 0
@@ -50,7 +59,8 @@ def handler(event, context):
                     out = line.split(',')
                     domain = out[0].strip()
                     sld = extract_sld(domain)
-                    f.write(f"{domain},A,{sld}\n")
+                    tld = extract_tld(domain)
+                    f.write(f"{sld},{tld},A\n")
                     count += 1
 
         print(f'{count} Domains')

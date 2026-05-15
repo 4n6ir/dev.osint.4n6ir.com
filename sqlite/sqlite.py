@@ -41,20 +41,20 @@ def _parse_domain_row(raw_line: str) -> tuple[str, str, str] | None:
     if len(parts) < 3:
         return None
 
-    domain = _normalize_domain(parts[0])
-    id_value = (parts[1] or '').strip()
-    sld = _normalize_domain(parts[2])
-    if not domain or not id_value or not sld:
+    sld = _normalize_domain(parts[0])
+    tld = _normalize_domain(parts[1])
+    letter = (parts[2] or '').strip()
+    if not sld or not tld or not letter:
         return None
 
-    return domain, id_value, sld
+    return sld, tld, letter
 
 
 def _flush_rows(db: sqlite3.Connection, rows: list[tuple[str, str, str]]) -> None:
     if not rows:
         return
     db.executemany(
-        'INSERT OR IGNORE INTO domains (domain, id, sld) VALUES (?, ?, ?)',
+        'INSERT OR IGNORE INTO domains (sld, tld, letter) VALUES (?, ?, ?)',
         rows,
     )
     rows.clear()
@@ -113,9 +113,9 @@ def _build_sqlite_from_csv(source_bucket: str, source_key: str) -> dict:
     db.execute(
         'CREATE TABLE IF NOT EXISTS domains ('
         'pk INTEGER PRIMARY KEY, '
-        'domain TEXT NOT NULL UNIQUE, '
-        'id TEXT NOT NULL, '
-        'sld TEXT NOT NULL'
+        'sld TEXT NOT NULL UNIQUE, '
+        'tld TEXT NOT NULL, '
+        'letter TEXT NOT NULL'
         ')'
     )
 
@@ -139,14 +139,15 @@ def _build_sqlite_from_csv(source_bucket: str, source_key: str) -> dict:
 
     _flush_rows(db, rows)
 
-    db.execute('CREATE INDEX IF NOT EXISTS idx_domains_id ON domains (id)')
+    db.execute('CREATE INDEX IF NOT EXISTS idx_domains_letter ON domains (letter)')
     db.execute('CREATE INDEX IF NOT EXISTS idx_domains_sld ON domains (sld)')
+    db.execute('CREATE INDEX IF NOT EXISTS idx_domains_tld ON domains (tld)')
 
     _upsert_domains_metadata(db, source_key)
 
     try:
         db.execute(
-            "CREATE VIRTUAL TABLE IF NOT EXISTS domains_fts USING fts5(domain, content='domains', content_rowid='pk', tokenize='trigram')"
+            "CREATE VIRTUAL TABLE IF NOT EXISTS domains_fts USING fts5(sld, content='domains', content_rowid='pk', tokenize='trigram')"
         )
         db.execute("INSERT INTO domains_fts(domains_fts) VALUES ('rebuild')")
         print('Built FTS index: domains_fts')

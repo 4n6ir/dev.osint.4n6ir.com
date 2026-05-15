@@ -45,7 +45,7 @@ def _format_output_row(raw_line: bytes) -> bytes | None:
     if not sld or not tld:
         return None
 
-    return f'{sld},{SOURCE_ID},{tld}\n'.encode('utf-8')
+    return f'{sld},{tld},{SOURCE_ID}\n'.encode('utf-8')
 
 
 @dataclass
@@ -145,7 +145,7 @@ class MultipartWriter:
         response = S3_CLIENT.create_multipart_upload(
             Bucket=self.bucket,
             Key=self.key,
-            ContentType='text/plain',
+            ContentType='text/csv',
         )
         self._metrics.s3_upload_seconds += time.perf_counter() - upload_started
         self._upload_id = response['UploadId']
@@ -178,7 +178,7 @@ class MultipartWriter:
     def close(self) -> None:
         if self._upload_id is None:
             upload_started = time.perf_counter()
-            S3_CLIENT.put_object(Bucket=self.bucket, Key=self.key, Body=bytes(self._buffer), ContentType='text/plain')
+            S3_CLIENT.put_object(Bucket=self.bucket, Key=self.key, Body=bytes(self._buffer), ContentType='text/csv')
             self._metrics.s3_upload_seconds += time.perf_counter() - upload_started
             self._metrics.s3_upload_bytes += len(self._buffer)
             self._buffer.clear()
@@ -212,7 +212,7 @@ class MultipartWriter:
 class ChunkedLineUploader:
     def __init__(self, bucket: str, output_prefix: str, entry_name: str, lines_per_file: int, metrics: ProcessingMetrics) -> None:
         base_name = posixpath.basename(entry_name)
-        stem, ext = posixpath.splitext(base_name)
+        stem, _ext = posixpath.splitext(base_name)
         self.bucket = bucket
         self.output_prefix = output_prefix
         normalized_stem = stem or 'file'
@@ -220,7 +220,7 @@ class ChunkedLineUploader:
             self.stem = normalized_stem
         else:
             self.stem = f'full-{normalized_stem}'
-        self.ext = ext or '.txt'
+        self.ext = '.csv'
         self.lines_per_file = lines_per_file
         self._metrics = metrics
 
@@ -479,7 +479,7 @@ def _process_entry(
         )
         return []
 
-    target_bucket = os.environ['S3_UNZIPPED_BUCKET_NAME']
+    target_bucket = os.environ['S3_DOWNLOAD_BUCKET']
     output_prefix = ''
     uploader = ChunkedLineUploader(
         bucket=target_bucket,

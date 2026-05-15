@@ -19,6 +19,15 @@ def extract_sld(domain):
     return parts[-2]
 
 
+def extract_tld(domain):
+    hostname = domain.strip().strip('.').lower()
+    parts = [part for part in hostname.split('.') if part]
+
+    if len(parts) >= 1:
+        return parts[-1]
+    return ''
+
+
 def handler(event, context):
 
     count = 0
@@ -56,7 +65,8 @@ def handler(event, context):
         with open(fpath, 'w', encoding='utf-8') as f:
             for domain in domains:
                 sld = extract_sld(domain)
-                f.write(f"{domain},H,{sld}\n")
+                tld = extract_tld(domain)
+                f.write(f"{sld},{tld},H\n")
 
         print(f'{count} Domains')
         print(f'{len(domains)} Unique Domains')

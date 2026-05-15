@@ -33,6 +33,13 @@ def _extract_sld(domain):
     return ''
 
 
+def _extract_tld(domain):
+    parts = [part for part in domain.split('.') if part]
+    if len(parts) >= 1:
+        return parts[-1]
+    return ''
+
+
 def _rewrite_domains_file_with_sld(file_path):
     formatted_path = f'{file_path}.formatted'
 
@@ -48,7 +55,10 @@ def _rewrite_domains_file_with_sld(file_path):
             sld = _extract_sld(domain)
             if not sld:
                 continue
-            destination.write(f'{domain},M,{sld}\n')
+            tld = _extract_tld(domain)
+            if not tld:
+                continue
+            destination.write(f'{sld},{tld},M\n')
 
     os.replace(formatted_path, file_path)
 

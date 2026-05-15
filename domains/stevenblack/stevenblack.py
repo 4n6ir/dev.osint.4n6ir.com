@@ -20,6 +20,15 @@ def extract_sld(domain):
     return parts[-2]
 
 
+def extract_tld(domain):
+    hostname = domain.strip().strip('.').lower()
+    parts = [part for part in hostname.split('.') if part]
+
+    if len(parts) >= 1:
+        return parts[-1]
+    return ''
+
+
 def is_ip(value):
     try:
         ipaddress.ip_address(value)
@@ -95,7 +104,8 @@ def handler(event, context):
                     continue
 
                 sld = extract_sld(domain)
-                f.write(f"{domain},Q,{sld}\n")
+                tld = extract_tld(domain)
+                f.write(f"{sld},{tld},Q\n")
                 count += 1
 
         print(f'{count} Domains')

@@ -9,6 +9,7 @@ from aws_cdk import (
     aws_lambda as _lambda,
     aws_lambda_event_sources as _event_sources,
     aws_logs as _logs,
+    aws_s3 as _s3,
     aws_sqs as _sqs,
 )
 
@@ -24,7 +25,19 @@ class OsintUnzip(Stack):
         region = Stack.of(self).region
 
         zipped_bucket_name = f'osint-zipped-{region}-{account}'
-        unzipped_bucket_name = f'osint-unzipped-{region}-{account}'
+        download_bucket_name = f'osint-download-{region}-{account}'
+
+        zipped_bucket = _s3.Bucket.from_bucket_name(
+            self,
+            'zippedbucket',
+            bucket_name=zipped_bucket_name,
+        )
+
+        download_bucket = _s3.Bucket.from_bucket_name(
+            self,
+            'downloadbucket',
+            bucket_name=download_bucket_name,
+        )
 
         role = _iam.Role(
             self,
@@ -38,26 +51,8 @@ class OsintUnzip(Stack):
             )
         )
 
-        role.add_to_policy(
-            _iam.PolicyStatement(
-                actions=['s3:GetObject'],
-                resources=[f'arn:aws:s3:::{zipped_bucket_name}/*'],
-            )
-        )
-
-        role.add_to_policy(
-            _iam.PolicyStatement(
-                actions=[
-                    's3:AbortMultipartUpload',
-                    's3:CreateMultipartUpload',
-                    's3:ListMultipartUploadParts',
-                    's3:PutObject',
-                    's3:UploadPart',
-                    's3:CompleteMultipartUpload',
-                ],
-                resources=[f'arn:aws:s3:::{unzipped_bucket_name}/*'],
-            )
-        )
+        zipped_bucket.grant_read(role)
+        download_bucket.grant_put(role)
 
         zipped_queue.grant_consume_messages(role)
 
@@ -69,7 +64,7 @@ class OsintUnzip(Stack):
             code=_lambda.Code.from_asset('unzip'),
             handler='unzip.handler',
             environment=dict(
-                S3_UNZIPPED_BUCKET_NAME=unzipped_bucket_name,
+                S3_DOWNLOAD_BUCKET=download_bucket_name,
                 LINES_PER_FILE='10000000',
             ),
             ephemeral_storage_size = Size.gibibytes(3),

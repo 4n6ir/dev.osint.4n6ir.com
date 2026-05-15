@@ -24,6 +24,7 @@ from osint.domains.osint_phishtank import OsintPhishTank
 from osint.osint_s3 import OsintS3
 from osint.domains.osint_shadowwhisperer import OsintShadowWhisperer
 from osint.osint_sqlite import OsintSqlite
+from osint.osint_tld import OsintTld
 from osint.osint_unzip import OsintUnzip
 from osint.domains.osint_stevenblack import OsintStevenBlack
 from osint.domains.osint_threatfox import OsintThreatFox
@@ -68,7 +69,7 @@ idp_stack = OsintIdp(
 
 idp_stack.add_dependency(dns_stack)
 
-OsintDb(
+db_stack = OsintDb(
     app, 'OsintDb',
     env = cdk.Environment(
         account = os.getenv('CDK_DEFAULT_ACCOUNT'),
@@ -78,6 +79,19 @@ OsintDb(
         qualifier = Config.CDK_QUALIFIER
     )
 )
+
+tld_stack = OsintTld(
+    app, 'OsintTld',
+    env = cdk.Environment(
+        account = os.getenv('CDK_DEFAULT_ACCOUNT'),
+        region = Config.IDP_REGION
+    ),
+    synthesizer = cdk.DefaultStackSynthesizer(
+        qualifier = Config.CDK_QUALIFIER
+    )
+)
+
+tld_stack.add_dependency(db_stack)
 
 s3_stack = OsintS3(
     app, 'OsintS3',

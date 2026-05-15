@@ -50,7 +50,7 @@ class OsintS3(Stack):
             visibility_timeout=Duration.minutes(30),
         )
 
-        for namespace in ['addresses','domains', 'download', 'sqlite', 'unzipped', 'zipped']:
+        for namespace in ['addresses','domains', 'download', 'sqlite', 'zipped']:
             bucket = _s3.Bucket(
                 self,
                 namespace,
