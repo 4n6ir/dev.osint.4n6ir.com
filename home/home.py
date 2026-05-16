@@ -422,9 +422,7 @@ def _format_user_extra_field_label(key):
         return 'Profile Field'
 
     label_overrides = {
-        'iterations': 'Iterations',
-        'visibility': 'Iterations',
-        'automatic': 'Iterations',
+        'threshold': 'Threshold',
         'frequency': 'Frequency',
         'sponsor': 'Sponsor',
         'monitors': 'Monitors',
@@ -639,7 +637,7 @@ def _ensure_user_record(table, email):
             'sponsor': 'Basic User',
             'frequency': 'Daily',
             'monitors': 1,
-            'iterations': 100,
+            'threshold': 100,
         }
     )
 
@@ -678,8 +676,6 @@ def _list_watchlist_domains(table, email):
     ]:
         try:
             _collect(query_kwargs)
-            if domains:
-                break
         except ClientError as exc:
             error_code = exc.response.get('Error', {}).get('Code', '')
             if error_code not in ('ValidationException', 'ResourceNotFoundException'):
@@ -688,6 +684,55 @@ def _list_watchlist_domains(table, email):
             return []
 
     return sorted(set(domains))
+
+
+def _get_user_monitors_count(users_table, email):
+    if not email or email == 'unknown':
+        return 0
+
+    record = _query_user_record(users_table, email)
+    monitors = record.get('monitors', 0)
+
+    if isinstance(monitors, int):
+        return max(0, monitors)
+
+    if isinstance(monitors, str):
+        try:
+            return max(0, int(monitors.strip()))
+        except ValueError:
+            return 0
+
+    return 0
+
+
+def _get_watchlist_domain_count(watchlist_table, email):
+    if not email or email == 'unknown':
+        return 0
+
+    try:
+        response = watchlist_table.query(
+            KeyConditionExpression=Key('pk').eq(_watchlist_pk(email)) & Key('sk').begins_with(f'OSINT#{email}#'),
+            Select='COUNT',
+        )
+    except ClientError as exc:
+        error_code = exc.response.get('Error', {}).get('Code', '')
+        if error_code in ('ValidationException', 'ResourceNotFoundException'):
+            return 0
+        return 0
+    except (BotoCoreError, KeyError, TypeError, AttributeError):
+        return 0
+
+    count = response.get('Count', 0)
+    if isinstance(count, int):
+        return max(0, count)
+
+    if isinstance(count, str):
+        try:
+            return max(0, int(count.strip()))
+        except ValueError:
+            return 0
+
+    return 0
 
 
 def _process_submission(raw_domain, email, action):
@@ -706,6 +751,12 @@ def _process_submission(raw_domain, email, action):
 
     if not _tld_exists(tld_table, tld):
         return domain, False, f'Unknown top-level domain: {tld}'
+
+    # Enforce monitors limit using correct queries
+    monitors = _get_user_monitors_count(users_table, email)
+    domain_count = _get_watchlist_domain_count(watchlist_table, email)
+    if monitors > 0 and domain_count >= monitors:
+        return domain, False, f'You have reached your monitors limit ({monitors}). Remove a domain before adding another.'
 
     normalized_action = (action or '').strip().lower()
 
@@ -1189,23 +1240,20 @@ def _render_form(authorization_header, identity, domains=None, matched_slds=None
     api_endpoint_json = json.dumps(_resolve_home_api_endpoint(API_ENDPOINT))
     logout_endpoint_json = json.dumps(_resolve_logout_endpoint(LOGOUT_ENDPOINT))
     safe_email = html.escape(identity.get('email', 'unknown'))
+    safe_region = html.escape(str(identity.get('region', '')))
     user_extra_fields = dict(user_extra_fields or {})
 
-    # Backward compatibility: legacy records may still store `automatic` or `visibility`.
-    if 'iterations' not in user_extra_fields:
-        if 'automatic' in user_extra_fields:
-            user_extra_fields['iterations'] = user_extra_fields.pop('automatic')
-        elif 'visibility' in user_extra_fields:
-            user_extra_fields['iterations'] = user_extra_fields.pop('visibility')
-
     ordered_user_fields = []
-    preferred_order = ['sponsor', 'frequency', 'iterations', 'monitors']
+    preferred_order = ['sponsor', 'frequency', 'threshold', 'monitors']
     for key in preferred_order:
         if key in user_extra_fields:
             ordered_user_fields.append((key, user_extra_fields.pop(key)))
     ordered_user_fields.extend(user_extra_fields.items())
 
     extra_identity_rows = ''
+    if safe_region:
+        extra_identity_rows += f'<br><strong>Region</strong>: {safe_region}'
+
     for key, value in ordered_user_fields:
         safe_key = html.escape(_format_user_extra_field_label(key))
         safe_value = html.escape(str(value))
@@ -1511,6 +1559,8 @@ def _render_form(authorization_header, identity, domains=None, matched_slds=None
             background: #ffffff;
             box-shadow: 0 18px 36px rgba(16, 35, 60, 0.2);
             text-align: left;
+            max-height: 80vh;
+            overflow-y: auto;
         }}
 
         .help-close {{
@@ -2400,157 +2450,172 @@ def _render_form(authorization_header, identity, domains=None, matched_slds=None
             domainDetailsCache.set(domain, {{
                 sections: safeSections,
                 permutations: safePermutations,
-                possibilities: safePossibilities
+                possibilities: safePossibilities,
+                permutationTerms,
             }});
 
-            document.querySelector('main').innerHTML =
-                '<div class="card-actions">' +
-                '<button class="help-button" type="button" title="Lunker Help" onclick="toggleHelp()">?</button>' +
+            const suspectSection = safeSections.suspect || {{
+                openSourceIntelligence: [],
+                domainsMonitorSubscription: []
+            }};
+            const newRegistrations = safeSections.newRegistrations || {{
+                daily: [],
+                weekly: [],
+                monthly: []
+            }};
+            const expiredRegistrations = safeSections.expiredRegistrations || {{
+                daily: [],
+                weekly: [],
+                monthly: []
+            }};
+
+            const suspectContent =
+                '<h4>Suspect Domains</h4>' +
+                renderCollapsibleList('Open Source Intelligence', suspectSection.openSourceIntelligence, {{
+                    emphasizeRows: true,
+                    alertIfPositive: true,
+                    matchSld: selectedSld,
+                    permutationTerms,
+                }}) +
+                renderCollapsibleList('Domains Monitor Subscription', suspectSection.domainsMonitorSubscription, {{
+                    emphasizeRows: true,
+                    alertIfPositive: true,
+                    matchSld: selectedSld,
+                    permutationTerms,
+                }});
+
+            const newRegistrationsContent =
+                '<h4>New Registrations</h4>' +
+                renderCollapsibleList('Daily', newRegistrations.daily, {{
+                    emphasizeRows: true,
+                    alertIfPositive: true,
+                    matchSld: selectedSld,
+                    permutationTerms,
+                }}) +
+                renderCollapsibleList('Weekly', newRegistrations.weekly, {{
+                    emphasizeRows: true,
+                    alertIfPositive: true,
+                    matchSld: selectedSld,
+                    permutationTerms,
+                }}) +
+                renderCollapsibleList('Monthly', newRegistrations.monthly, {{
+                    emphasizeRows: true,
+                    alertIfPositive: true,
+                    matchSld: selectedSld,
+                    permutationTerms,
+                }});
+
+            const expiredRegistrationsContent =
+                '<h4>Expired Registrations</h4>' +
+                renderCollapsibleList('Daily', expiredRegistrations.daily, {{
+                    emphasizeRows: true,
+                    alertIfPositive: true,
+                    matchSld: selectedSld,
+                    permutationTerms,
+                }}) +
+                renderCollapsibleList('Weekly', expiredRegistrations.weekly, {{
+                    emphasizeRows: true,
+                    alertIfPositive: true,
+                    matchSld: selectedSld,
+                    permutationTerms,
+                }}) +
+                renderCollapsibleList('Monthly', expiredRegistrations.monthly, {{
+                    emphasizeRows: true,
+                    alertIfPositive: true,
+                    matchSld: selectedSld,
+                    permutationTerms,
+                }});
+
+            const container = document.getElementById('dynamic-view');
+            container.innerHTML =
                 '<button class="refresh-button" type="button" title="Refresh Data" onclick="refreshCurrentView(event)">↺</button>' +
-                '<button class="logoff-button" type="button" title="Cognito Log Off" onclick="logOff()">X</button>' +
-                '</div>' +
-                '<img src="https://cdn.lukach.io/lunker.png" alt="Lunker Logo">' +
-                '<div style="text-align:center; margin: 8px 0 12px; line-height: 1.4;">' +
-                '<p style="margin:0;"><strong>Domain:</strong> ' + safeDomain + '</p>' +
-                '<p style="margin:4px 0 0;"><strong>Permutations:</strong> <a class="inline-link" href="#" onclick="showPermutations(' + domainLiteral + '); return false;">' + String(safePermutations) + '</a></p>' +
-                '<p style="margin:4px 0 0;"><strong>Possibilities:</strong> <a class="inline-link" href="#" onclick="showPossibilities(' + domainLiteral + '); return false;">' + String(safePossibilities) + '</a></p>' +
-                '</div>' +
-                '<div style="text-align:center; margin: 0 0 12px;">' +
-                '<a class="btn-primary" href="#" onclick="goHome(); return false;">Back</a>' +
-                '</div>' +
-                '<div class="domain-sections">' +
+                '<p><strong>Domain:</strong> ' + safeDomain + '</p>' +
+                '<p><strong>Permutations:</strong> <a class="inline-link" href="#" onclick="showPermutations(' + domainLiteral + '); return false;">' + String(safePermutations) + '</a></p>' +
+                '<p><strong>Possibilities:</strong> <a class="inline-link" href="#" onclick="showPossibilities(' + domainLiteral + '); return false;">' + String(safePossibilities) + '</a></p>' +
+                '<a href="#" onclick="goHome(); return false;">Back</a>' +
                 '<h3>Suspect Domains</h3>' +
-                renderCollapsibleList('Open Source Intelligence', safeSections.suspect?.openSourceIntelligence || [], {{ emphasizeRows: true, alertIfPositive: true, matchSld: selectedSld, permutationTerms }}) +
-                renderCollapsibleList('Domains Monitor Subscription', safeSections.suspect?.domainsMonitorSubscription || [], {{ emphasizeRows: true, alertIfPositive: true, matchSld: selectedSld, permutationTerms }}) +
-                '<h3>New Domains</h3>' +
-                renderCollapsibleList('Daily', safeSections.newRegistrations?.daily || [], {{ emphasizeRows: true, alertIfPositive: true, matchSld: selectedSld, permutationTerms }}) +
-                renderCollapsibleList('Weekly', safeSections.newRegistrations?.weekly || [], {{ emphasizeRows: true, alertIfPositive: true, matchSld: selectedSld, permutationTerms }}) +
-                renderCollapsibleList('Monthly', safeSections.newRegistrations?.monthly || [], {{ emphasizeRows: true, alertIfPositive: true, matchSld: selectedSld, permutationTerms }}) +
-                '<h3>Expired Domains</h3>' +
-                renderCollapsibleList('Daily', safeSections.expiredRegistrations?.daily || [], {{ emphasizeRows: true, alertIfPositive: true, matchSld: selectedSld, permutationTerms }}) +
-                renderCollapsibleList('Weekly', safeSections.expiredRegistrations?.weekly || [], {{ emphasizeRows: true, alertIfPositive: true, matchSld: selectedSld, permutationTerms }}) +
-                renderCollapsibleList('Monthly', safeSections.expiredRegistrations?.monthly || [], {{ emphasizeRows: true, alertIfPositive: true, matchSld: selectedSld, permutationTerms }}) +
-                '</div>';
+                '<section class="domain-sections">' +
+                    suspectContent +
+                    newRegistrationsContent +
+                    expiredRegistrationsContent +
+                '</section>';
         }}
 
         async function showDomain(domain) {{
-            activeView = {{
-                name: 'domain',
-                domain,
-            }};
-            const [domainDetails, permutationTerms] = await Promise.all([
-                domainDetailsCache.get(domain) || fetchDomainSections(domain),
-                getDomainPermutationTerms(domain),
-            ]);
+            activeView = {{ name: 'domain', domain }};
+            const payload = await fetchDomainSections(domain);
+            if (!payload) {{
+                return;
+            }}
+
+            const safePayload = payload || {{}};
+            const safeSections = safePayload.sections || getEmptySections();
+            const safePermutations = Number.isFinite(safePayload.permutations)
+                ? safePayload.permutations
+                : 0;
+            const safePossibilities = Number.isFinite(safePayload.possibilities)
+                ? safePayload.possibilities
+                : 0;
+
+            let permutationTerms = [];
+            try {{
+                permutationTerms = await getDomainPermutationTerms(domain);
+            }} catch (_err) {{
+                permutationTerms = [];
+            }}
+
             renderDomainView(domain, {{
-                ...domainDetails,
+                sections: safeSections,
+                permutations: safePermutations,
+                possibilities: safePossibilities,
                 permutationTerms,
             }});
         }}
-
-        function renderPermutationsView(domain, permutations) {{
-            const safeDomain = escapeHtml(domain);
-            const domainLiteral = JSON.stringify(String(domain || '')).replace(/"/g, '&quot;');
-            const selectedSld = extractSld(domain);
-
-            document.querySelector('main').innerHTML =
-                '<div class="card-actions">' +
-                '<button class="help-button" type="button" title="Lunker Help" onclick="toggleHelp()">?</button>' +
-                '<button class="refresh-button" type="button" title="Refresh Data" onclick="refreshCurrentView(event)">↺</button>' +
-                '<button class="logoff-button" type="button" title="Cognito Log Off" onclick="logOff()">X</button>' +
-                '</div>' +
-                '<img src="https://cdn.lukach.io/lunker.png" alt="Lunker Logo">' +
-                '<div style="text-align:center; margin: 8px 0 12px; line-height: 1.4;">' +
-                '<p style="margin:0;"><strong>Domain:</strong> ' + safeDomain + '</p>' +
-                '<p style="margin:4px 0 0;"><strong>Permutations:</strong> ' + String(Array.isArray(permutations) ? permutations.length : 0) + '</p>' +
-                '</div>' +
-                '<div style="text-align:center; margin: 0 0 12px;">' +
-                '<a class="btn-primary" href="#" onclick="showDomain(' + domainLiteral + '); return false;">Back</a>' +
-                '</div>' +
-                '<div class="domain-sections">' +
-                '<h3>Permutations</h3>' +
-                renderNumberedList(permutations || [], true, selectedSld) +
-                '</div>';
-        }}
-
-        async function showPermutations(domain) {{
-            activeView = {{
-                name: 'permutations',
-                domain,
-            }};
-            let permutations = domainPermutationsCache.get(domain);
-            if (!permutations) {{
-                permutations = await fetchDomainPermutations(domain);
-                domainPermutationsCache.set(domain, permutations);
-            }}
-
-            renderPermutationsView(domain, permutations);
-        }}
-
-        function renderPossibilitiesView(domain, possibilities, permutationTerms = []) {{
-            const safeDomain = escapeHtml(domain);
-            const domainLiteral = JSON.stringify(String(domain || '')).replace(/"/g, '&quot;');
-            const selectedSld = extractSld(domain);
-
-            document.querySelector('main').innerHTML =
-                '<div class="card-actions">' +
-                '<button class="help-button" type="button" title="Lunker Help" onclick="toggleHelp()">?</button>' +
-                '<button class="refresh-button" type="button" title="Refresh Data" onclick="refreshCurrentView(event)">↺</button>' +
-                '<button class="logoff-button" type="button" title="Cognito Log Off" onclick="logOff()">X</button>' +
-                '</div>' +
-                '<img src="https://cdn.lukach.io/lunker.png" alt="Lunker Logo">' +
-                '<div style="text-align:center; margin: 8px 0 12px; line-height: 1.4;">' +
-                '<p style="margin:0;"><strong>Domain:</strong> ' + safeDomain + '</p>' +
-                '<p style="margin:4px 0 0;"><strong>Possibilities:</strong> ' + String(Array.isArray(possibilities) ? possibilities.length : 0) + '</p>' +
-                '</div>' +
-                '<div style="text-align:center; margin: 0 0 12px;">' +
-                '<a class="btn-primary" href="#" onclick="showDomain(' + domainLiteral + '); return false;">Back</a>' +
-                '</div>' +
-                '<div class="domain-sections">' +
-                '<h3>Possibilities</h3>' +
-                renderNumberedList(possibilities || [], true, selectedSld, permutationTerms) +
-                '</div>';
-        }}
-
-        async function showPossibilities(domain) {{
-            activeView = {{
-                name: 'possibilities',
-                domain,
-            }};
-            let possibilities = domainPossibilitiesCache.get(domain);
-            if (!possibilities) {{
-                possibilities = await fetchDomainPossibilities(domain);
-                domainPossibilitiesCache.set(domain, possibilities);
-            }}
-
-            const permutationTerms = await getDomainPermutationTerms(domain);
-
-            renderPossibilitiesView(domain, possibilities, permutationTerms);
-        }}
-
-        window.addEventListener('click', function(event) {{
-            const modal = document.getElementById('lunker-help');
-            if (event.target === modal) {{
-                closeHelp();
-            }}
-        }});
     </script>
 </body>
 </html>'''
 
 
-def _render_result(message, success=True, authorization_header='', operation='submission'):
-    safe_message = html.escape(message)
-    if operation == 'deletion':
-        heading = 'Deletion Successful' if success else 'Deletion Failed'
-    else:
-        heading = 'Submission Successful' if success else 'Submission Failed'
+def _html_response(body, status_code=200):
+    return {
+        'statusCode': status_code,
+        'headers': {
+            'Content-Type': 'text/html; charset=utf-8',
+            'Cache-Control': 'no-store',
+            'Pragma': 'no-cache',
+        },
+        'body': body,
+    }
 
-    message_color = '#166534' if success else '#b42318'
+
+def _json_response(payload, status_code=200):
+    return {
+        'statusCode': status_code,
+        'headers': {
+            'Content-Type': 'application/json; charset=utf-8',
+            'Cache-Control': 'no-store',
+            'Pragma': 'no-cache',
+        },
+        'body': json.dumps(payload),
+    }
+
+
+def _render_result(message, success=False, authorization_header='', operation='submission'):
     auth_header_json = json.dumps(authorization_header)
     api_endpoint_json = json.dumps(_resolve_home_api_endpoint(API_ENDPOINT))
     logout_endpoint_json = json.dumps(_resolve_logout_endpoint(LOGOUT_ENDPOINT))
-    refresh_button = '' if success else '            <button class="refresh-button" type="button" title="Refresh Data" onclick="refreshCurrentView(event)">↺</button>\n'
+    safe_message = html.escape(str(message or ''))
+
+    normalized_operation = str(operation or 'submission').strip().lower()
+    is_deletion = normalized_operation == 'deletion'
+    if success:
+        heading = 'Deletion Successful' if is_deletion else 'Submission Successful'
+        accent_color = '#166534'
+    else:
+        heading = 'Deletion Failed' if is_deletion else 'Submission Failed'
+        accent_color = '#b42318'
+
+    refresh_button = '' if success else '<button class="refresh-button" type="button" title="Refresh Data" onclick="refreshCurrentView(event)">↺</button>'
 
     return f'''<!DOCTYPE html>
 <html lang="en">
@@ -2583,6 +2648,17 @@ def _render_result(message, success=True, authorization_header='', operation='su
             max-width: 220px;
         }}
 
+        h1 {{
+            margin: 0 0 12px;
+            color: {accent_color};
+        }}
+
+        p {{
+            margin: 0;
+            line-height: 1.5;
+            white-space: pre-wrap;
+        }}
+
         .toolbar {{
             position: absolute;
             top: 16px;
@@ -2591,9 +2667,8 @@ def _render_result(message, success=True, authorization_header='', operation='su
             gap: 8px;
         }}
 
-        .help-button,
-        .logoff-button,
-        .refresh-button {{
+        .refresh-button,
+        .logoff-button {{
             width: 34px;
             height: 34px;
             border: 1px solid #cbd5e1;
@@ -2605,63 +2680,17 @@ def _render_result(message, success=True, authorization_header='', operation='su
             cursor: pointer;
         }}
 
-        body.modal-open {{
-            overflow: hidden;
+        .refresh-button:hover,
+        .logoff-button:hover {{
+            background: #f8fafc;
         }}
 
-        .help-modal-overlay {{
-            position: fixed;
-            inset: 0;
-            display: none;
-            align-items: center;
-            justify-content: center;
-            background: rgba(16, 35, 60, 0.45);
-            padding: 16px;
-            z-index: 1000;
+        .actions {{
+            margin-top: 18px;
         }}
 
-        .help-modal-overlay.open {{
-            display: flex;
-        }}
-
-        .help-modal {{
-            width: min(420px, 100%);
-            padding: 18px 18px 14px;
-            border: 1px solid #dbe4ee;
-            border-radius: 14px;
-            background: #ffffff;
-            box-shadow: 0 18px 36px rgba(16, 35, 60, 0.2);
-            text-align: left;
-            max-height: 80vh;
-            overflow-y: auto;
-        }}
-
-        .help-close {{
+        .actions a {{
             display: inline-block;
-            margin-top: 12px;
-            border: 0;
-            border-radius: 999px;
-            background: #0e7490;
-            color: #ffffff;
-            font-size: 1rem;
-            padding: 12px 28px;
-            cursor: pointer;
-        }}
-
-        #refresh-error-banner {{
-            margin: 12px auto 0;
-            max-width: 540px;
-            padding: 10px 12px;
-            border: 1px solid #f5c2c7;
-            border-radius: 10px;
-            background: #fff5f5;
-            color: #b42318;
-            font-size: 0.92rem;
-        }}
-
-        a {{
-            display: inline-block;
-            margin-top: 24px;
             border: 0;
             border-radius: 999px;
             background: #0e7490;
@@ -2671,30 +2700,34 @@ def _render_result(message, success=True, authorization_header='', operation='su
             padding: 12px 28px;
             text-decoration: none;
         }}
+
+        #refresh-error-banner {{
+            margin: 0 0 12px;
+            padding: 10px 12px;
+            border: 1px solid #f5c2c7;
+            border-radius: 10px;
+            background: #fff5f5;
+            color: #b42318;
+            font-size: 0.92rem;
+            text-align: left;
+        }}
     </style>
 </head>
 <body>
-    <section id="lunker-help" class="help-modal-overlay" aria-hidden="true" aria-live="polite">
-        <div class="help-modal" role="dialog" aria-modal="true" aria-label="Lunker Help">
-            <h2 style="text-align:center">Lunker Help</h2>
-            <p style="margin:0; color:#486581; font-size:0.92rem; text-align:left; line-height:1.5;">
-                Use Add/Remove to manage watchlist domains, then use Back to return to the Home view.
-            </p>
-            <div style="text-align:center">
-                <button class="help-close" type="button" onclick="closeHelp()">Close</button>
-            </div>
-        </div>
-    </section>
     <main>
-        <img src="https://cdn.lukach.io/lunker.png" alt="Lunker Logo">
         <div class="toolbar">
-            <button class="help-button" type="button" title="Lunker Help" onclick="toggleHelp()">?</button>
-{refresh_button}            <button class="logoff-button" type="button" title="Cognito Log Off" onclick="logOff()">X</button>
+            {refresh_button}
+            <button class="logoff-button" type="button" title="Cognito Log Off" onclick="logOff()">X</button>
         </div>
+
+        <img src="https://cdn.lukach.io/lunker.png" alt="Lunker Logo">
         <h1>{heading}</h1>
-        <p style="color:{message_color}; white-space: pre-line;">{safe_message}</p>
-        <a href="#" onclick="goHome(); return false;">Back</a>
+        <p>{safe_message}</p>
+        <div class="actions">
+            <a href="#" onclick="goHome(); return false;">Back</a>
+        </div>
     </main>
+
     <script>
         function showRefreshError(message) {{
             const existing = document.getElementById('refresh-error-banner');
@@ -2704,16 +2737,16 @@ def _render_result(message, success=True, authorization_header='', operation='su
 
             const banner = document.createElement('div');
             banner.id = 'refresh-error-banner';
-            banner.textContent = message || 'Failed to load home view. Please try again.';
+            banner.textContent = message || 'Refresh failed. Please try again.';
             const main = document.querySelector('main');
-            if (main && main.parentNode) {{
-                main.parentNode.insertBefore(banner, main);
+            if (main) {{
+                main.prepend(banner);
             }}
         }}
 
         async function goHome() {{
+            const authHeader = {auth_header_json} || '';
             try {{
-                const authHeader = {auth_header_json} || '';
                 const response = await fetch({api_endpoint_json}, {{
                     method: 'GET',
                     credentials: 'include',
@@ -2723,9 +2756,10 @@ def _render_result(message, success=True, authorization_header='', operation='su
                 if (!response.ok || response.redirected) {{
                     throw new Error('Home reload was redirected or failed: ' + response.status);
                 }}
-                const responseHtml = await response.text();
+
+                const htmlBody = await response.text();
                 document.open();
-                document.write(responseHtml);
+                document.write(htmlBody);
                 document.close();
             }} catch (err) {{
                 console.error('Failed to load home view.', err);
@@ -2738,171 +2772,127 @@ def _render_result(message, success=True, authorization_header='', operation='su
                 event.preventDefault();
                 event.stopPropagation();
             }}
-
             goHome();
-        }}
-
-        function toggleHelp() {{
-            const modal = document.getElementById('lunker-help');
-            if (!modal) {{
-                return;
-            }}
-
-            modal.classList.toggle('open');
-            document.body.classList.toggle('modal-open', modal.classList.contains('open'));
-        }}
-
-        function closeHelp() {{
-            const modal = document.getElementById('lunker-help');
-            if (!modal) {{
-                return;
-            }}
-
-            modal.classList.remove('open');
-            document.body.classList.remove('modal-open');
         }}
 
         function logOff() {{
             window.location.assign({logout_endpoint_json});
         }}
-
-        window.addEventListener('click', function(event) {{
-            const modal = document.getElementById('lunker-help');
-            if (event.target === modal) {{
-                closeHelp();
-            }}
-        }});
     </script>
 </body>
 </html>'''
 
 
-def _handle_request(event, _context):
-    print(_sanitize_event_for_logging(event))
+def _normalize_action(action):
+    normalized = str(action or '').strip().lower()
+    mapping = {
+        'getitem': 'GetItem',
+        'putitem': 'PutItem',
+        'deleteitem': 'DeleteItem',
+        'getdomainsections': 'GetDomainSections',
+        'getdomainpermutations': 'GetDomainPermutations',
+        'getdomainpossibilities': 'GetDomainPossibilities',
+    }
+    return mapping.get(normalized, 'PutItem')
 
+
+def _handle_request(event, _context):
+    event = event or {}
     method = _get_method(event)
     authorization_header = _get_authorization(event)
 
+    if method == 'GET':
+        identity = _fetch_user_identity(authorization_header)
+        email = identity.get('email', 'unknown')
+        watchlist_table = _get_env_table('WATCHLIST_TABLE', 'watchlist')
+        users_table = _get_env_table('USERS_TABLE', 'users')
+
+        domains = _list_watchlist_domains(watchlist_table, email)
+        matched_slds = _get_matched_slds(domains)
+        user_extra_fields = _get_user_extra_fields(users_table, email)
+
+        html_body = _render_form(
+            authorization_header,
+            identity,
+            domains,
+            matched_slds,
+            user_extra_fields,
+        )
+        return _html_response(html_body)
+
     if method == 'POST':
-        try:
-            payload = json.loads(_get_body(event) or '{}')
-        except json.JSONDecodeError:
+        body = _get_body(event)
+        payload = {}
+        if body:
+            try:
+                payload = json.loads(body)
+            except json.JSONDecodeError:
+                payload = {}
+
+        if not isinstance(payload, dict):
             payload = {}
 
-        action = payload.get('action', 'PutItem')
-        normalized_action = (action or '').strip().lower()
+        action = _normalize_action(payload.get('action'))
+        entry = _normalize_domain(payload.get('entry', ''))
 
-        if normalized_action == 'getdomainsections':
+        if action == 'GetDomainSections':
+            identity = _fetch_user_identity(authorization_header)
+            email = identity.get('email', 'unknown')
             try:
-                identity = _fetch_user_identity(authorization_header)
-                sections = _get_domain_sections(payload.get('entry', ''))
-                permutations = _get_permutation_count(payload.get('entry', ''), identity.get('email', 'unknown'))
-                possibilities = _get_possibility_count(payload.get('entry', ''))
-            except (BotoCoreError, ClientError, KeyError, TypeError, ValueError) as exc:
-                print(f'GetDomainSections failed: {exc}')
+                sections = _get_domain_sections(entry)
+                permutations = _get_permutation_count(entry, email)
+                possibilities = _get_possibility_count(entry)
+            except (BotoCoreError, ClientError, KeyError, TypeError, ValueError):
                 sections = {}
                 permutations = 0
                 possibilities = 0
-            return {
-                'statusCode': 200,
-                'body': json.dumps({
-                    'sections': sections,
-                    'permutations': permutations,
-                    'possibilities': possibilities,
-                }),
-                'headers': {
-                    'Content-Type': 'application/json; charset=utf-8'
-                }
-            }
 
-        if normalized_action == 'getdomainpermutations':
+            return _json_response({
+                'sections': sections,
+                'permutations': permutations,
+                'possibilities': possibilities,
+            })
+
+        if action == 'GetDomainPermutations':
+            identity = _fetch_user_identity(authorization_header)
+            email = identity.get('email', 'unknown')
             try:
-                identity = _fetch_user_identity(authorization_header)
-                permutations = _get_domain_permutations(payload.get('entry', ''), identity.get('email', 'unknown'))
-            except (BotoCoreError, ClientError, KeyError, TypeError, ValueError) as exc:
-                print(f'GetDomainPermutations failed: {exc}')
+                permutations = _get_domain_permutations(entry, email)
+            except (BotoCoreError, ClientError, KeyError, TypeError, ValueError):
                 permutations = []
-            return {
-                'statusCode': 200,
-                'body': json.dumps({'permutations': permutations}),
-                'headers': {
-                    'Content-Type': 'application/json; charset=utf-8'
-                }
-            }
+            return _json_response({'permutations': permutations})
 
-        if normalized_action == 'getdomainpossibilities':
+        if action == 'GetDomainPossibilities':
             try:
-                possibilities = _get_domain_possibilities(payload.get('entry', ''))
-            except (BotoCoreError, ClientError, KeyError, TypeError, ValueError) as exc:
-                print(f'GetDomainPossibilities failed: {exc}')
+                possibilities = _get_domain_possibilities(entry)
+            except (BotoCoreError, ClientError, KeyError, TypeError, ValueError):
                 possibilities = []
-            return {
-                'statusCode': 200,
-                'body': json.dumps({'possibilities': possibilities}),
-                'headers': {
-                    'Content-Type': 'application/json; charset=utf-8'
-                }
-            }
-
-        if normalized_action == 'getmatchedslds':
-            requested_domains = payload.get('domains', [])
-            if not isinstance(requested_domains, list):
-                requested_domains = []
-
-            try:
-                matched_slds = sorted(_get_matched_slds(requested_domains))
-            except (BotoCoreError, ClientError, KeyError, TypeError, ValueError) as exc:
-                print(f'GetMatchedSlds failed: {exc}')
-                matched_slds = []
-
-            return {
-                'statusCode': 200,
-                'body': json.dumps({'matchedSlds': matched_slds}),
-                'headers': {
-                    'Content-Type': 'application/json; charset=utf-8'
-                }
-            }
+            return _json_response({'possibilities': possibilities})
 
         identity = _fetch_user_identity(authorization_header)
-        domain, success, message = _process_submission(
-            payload.get('entry', ''),
-            identity.get('email', 'unknown'),
-            action,
-        )
+        email = identity.get('email', 'unknown')
+        domain, success, message = _process_submission(entry, email, action)
 
-        operation = 'deletion' if normalized_action == 'deleteitem' else 'submission'
-        if normalized_action == 'putitem':
-            if success:
-                message = domain
-            else:
-                message = f'{domain}\n\n{message}'
-        elif normalized_action == 'deleteitem' and success:
-            message = domain
+        operation = 'deletion' if action == 'DeleteItem' else 'submission'
+        result_message = domain
+        if operation == 'submission' and not success and message:
+            result_message = f'{domain}\n\n{message}'
 
-        response_html = _render_result(message, success, authorization_header, operation)
-    else:
-        identity = _fetch_user_identity(authorization_header)
-        watchlist_table = _get_env_table('WATCHLIST_TABLE', 'watchlist')
-        users_table = _get_env_table('USERS_TABLE', 'users')
-        domains = _list_watchlist_domains(watchlist_table, identity.get('email', 'unknown'))
-        matched_slds = _get_matched_slds(domains)
-        user_extra_fields = _get_user_extra_fields(users_table, identity.get('email', 'unknown'))
-        response_html = _render_form(authorization_header, identity, domains, matched_slds, user_extra_fields)
+        html_body = _render_result(result_message, success, authorization_header, operation)
+        return _html_response(html_body)
 
     return {
-        'statusCode': 200,
-        'body': response_html,
-        'headers': {
-            'Content-Type': 'text/html; charset=utf-8'
-        }
+        'statusCode': 405,
+        'headers': {'Content-Type': 'application/json; charset=utf-8'},
+        'body': json.dumps({'message': 'Method not allowed'}),
     }
 
 
 def create_handler(api_endpoint, logout_endpoint, user_info_endpoint):
     def configured_handler(event, context):
-        old_api = API_ENDPOINT
-        old_logout = LOGOUT_ENDPOINT
-        old_user_info = USER_INFO_ENDPOINT
+        old_api_endpoint = API_ENDPOINT
+        old_logout_endpoint = LOGOUT_ENDPOINT
+        old_user_info_endpoint = USER_INFO_ENDPOINT
 
         globals()['API_ENDPOINT'] = api_endpoint
         globals()['LOGOUT_ENDPOINT'] = logout_endpoint
@@ -2911,26 +2901,24 @@ def create_handler(api_endpoint, logout_endpoint, user_info_endpoint):
         try:
             return _handle_request(event, context)
         finally:
-            globals()['API_ENDPOINT'] = old_api
-            globals()['LOGOUT_ENDPOINT'] = old_logout
-            globals()['USER_INFO_ENDPOINT'] = old_user_info
+            globals()['API_ENDPOINT'] = old_api_endpoint
+            globals()['LOGOUT_ENDPOINT'] = old_logout_endpoint
+            globals()['USER_INFO_ENDPOINT'] = old_user_info_endpoint
 
     return configured_handler
 
 
-def handler(event, context):
-    return _handle_request(event, context)
-
-
-def get_user_extra_fields(table, email):
-    return _get_user_extra_fields(table, email)
-
-
-# Public aliases used by test modules.
-handle_request = _handle_request
+# Public aliases for test and runtime compatibility.
+get_user_extra_fields = _get_user_extra_fields
+ensure_user_record = _ensure_user_record
+list_watchlist_domains = _list_watchlist_domains
+put_watchlist_domain = _put_watchlist_domain
+process_submission = _process_submission
 render_form = _render_form
 render_result = _render_result
-process_submission = _process_submission
-list_watchlist_domains = _list_watchlist_domains
-ensure_user_record = _ensure_user_record
-put_watchlist_domain = _put_watchlist_domain
+handle_request = _handle_request
+handler = _handle_request
+
+
+if __name__ == '__main__':
+    raise SystemExit('This module is intended to be used as an AWS Lambda handler.')

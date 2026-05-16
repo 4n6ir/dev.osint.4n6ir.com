@@ -1,9 +1,11 @@
 import boto3
+import csv
 import datetime
 import json
 import os
 import requests
 import tempfile
+from urllib.parse import urlparse
 
 
 def extract_sld(domain):
@@ -28,6 +30,21 @@ def extract_tld(domain):
     return ''
 
 
+def extract_domain_from_row(row):
+    if len(row) < 2:
+        return None
+
+    url = row[1].strip()
+    if not url:
+        return None
+
+    hostname = urlparse(url).hostname
+    if not hostname:
+        return None
+
+    return hostname.lower().strip('.')
+
+
 def handler(event, context):
 
     count = 0
@@ -43,17 +60,38 @@ def handler(event, context):
 
     response = requests.get('http://data.phishtank.com/data/online-valid.csv', headers=headers, timeout=60)
     print(f'HTTP Status Code: {response.status_code}')
+    if response.status_code == 429:
+        print('PhishTank API rate limited (429). Skipping this run.')
+        return {
+            'statusCode': 200,
+            'body': json.dumps('Rate limited by PhishTank. Skipped this run.')
+        }
+
+    if response.status_code != 200:
+        print(f'Unexpected response from PhishTank ({response.status_code}). Skipping this run.')
+        return {
+            'statusCode': 200,
+            'body': json.dumps(f'PhishTank fetch failed ({response.status_code}). Skipped this run.')
+        }
+
     data = response.text
 
     fname = f'{year}-{month}-{day}-{hour}-{minute}-phishtank.csv'
 
     domains = []
 
-    for line in data.splitlines(True)[1:]:
-        if line.startswith('#'):
+    rows = csv.reader(data.splitlines())
+
+    for row in rows:
+        if not row:
             continue
-        else:
-            domain = line.split(',')[1].split('/')[2]
+
+        # CSV header and comments from feed metadata.
+        if row[0].startswith('#') or row[0] == 'phish_id':
+            continue
+
+        domain = extract_domain_from_row(row)
+        if domain:
             domains.append(domain)
             count += 1
 

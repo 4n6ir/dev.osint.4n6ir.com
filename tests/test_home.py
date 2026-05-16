@@ -163,7 +163,7 @@ class WatchlistTests(unittest.TestCase):
         self.assertEqual(table.puts[0]['sponsor'], 'Basic User')
         self.assertEqual(table.puts[0]['frequency'], 'Daily')
         self.assertEqual(table.puts[0]['monitors'], 1)
-        self.assertEqual(table.puts[0]['iterations'], 100)
+        self.assertEqual(table.puts[0]['threshold'], 100)
 
     def test_ensure_user_record_skips_put_when_exists(self):
         class UsersTable:
@@ -325,32 +325,32 @@ class RenderFormTests(unittest.TestCase):
             {'email': 'user@example.com', 'region': 'us-east-1'},
             ['example.com'],
             {'example'},
-            {'sponsor': 'Gold', 'frequency': 'Weekly', 'monitors': '3', 'automatic': '85'},
+            {'sponsor': 'Gold', 'frequency': 'Weekly', 'monitors': '3', 'threshold': '85'},
         )
         sponsor_row = '<strong>Sponsor:</strong> Gold'
         frequency_row = '<strong>Frequency:</strong> Weekly'
         monitors_row = '<strong>Monitors:</strong> 3'
-        iterations_row = '<strong>Iterations:</strong> 85'
+        threshold_row = '<strong>Threshold:</strong> 85'
 
         self.assertIn(sponsor_row, html)
         self.assertIn(frequency_row, html)
         self.assertIn(monitors_row, html)
-        self.assertIn(iterations_row, html)
+        self.assertIn(threshold_row, html)
 
         self.assertLess(html.index(sponsor_row), html.index(frequency_row))
-        self.assertLess(html.index(frequency_row), html.index(iterations_row))
-        self.assertLess(html.index(iterations_row), html.index(monitors_row))
+        self.assertLess(html.index(frequency_row), html.index(threshold_row))
+        self.assertLess(html.index(threshold_row), html.index(monitors_row))
 
-    def test_render_form_legacy_visibility_renders_as_iterations(self):
+    def test_render_form_threshold_field(self):
         html = home.render_form(
             'token',
             {'email': 'user@example.com', 'region': 'us-east-1'},
             ['example.com'],
             {'example'},
-            {'sponsor': 'Basic User', 'frequency': 'Daily', 'monitors': '1', 'visibility': '100'},
+            {'sponsor': 'Basic User', 'frequency': 'Daily', 'monitors': '1', 'threshold': '100'},
         )
 
-        self.assertIn('<strong>Iterations:</strong> 100', html)
+        self.assertIn('<strong>Threshold:</strong> 100', html)
         self.assertNotIn('<strong>Visibility:</strong>', html)
 
 
@@ -398,12 +398,12 @@ class UserExtraFieldsTests(unittest.TestCase):
                         'pk': 'OSINT#',
                         'sk': 'OSINT#user@example.com#',
                         'email': 'user@example.com',
-                        'automatic': 100,
+                        'threshold': 100,
                     }]
                 }
 
         fields = home.get_user_extra_fields(UsersTable(), 'user@example.com')
-        self.assertEqual(fields['automatic'], '100')
+        self.assertEqual(fields['threshold'], '100')
 
     def test_get_user_extra_fields_returns_empty_on_table_error(self):
         class UsersTable:
