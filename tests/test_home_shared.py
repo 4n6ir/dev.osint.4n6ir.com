@@ -373,6 +373,7 @@ class ProcessSubmissionTests(unittest.TestCase):
 
         with patch.object(home_shared, '_get_env_table', side_effect=[mock_tld_table, mock_watchlist_table, mock_users_table]), \
                 patch.object(home_shared, '_tld_exists', return_value=True), \
+            patch.object(home_shared, '_watchlist_domain_exists', return_value=False), \
                 patch.object(home_shared, '_ensure_user_record') as ensure_user_record, \
                 patch.object(home_shared, '_put_watchlist_domain') as put_domain:
             domain, success, msg = home_shared._process_submission('example.com', 'user@example.com', 'PutItem')
@@ -381,6 +382,24 @@ class ProcessSubmissionTests(unittest.TestCase):
         self.assertEqual(domain, 'example.com')
         put_domain.assert_called_once_with(mock_watchlist_table, 'user@example.com', 'example.com')
         ensure_user_record.assert_called_once_with(mock_users_table, 'user@example.com')
+
+    def test_process_submission_put_item_rejects_duplicate_domain(self):
+        mock_tld_table = Mock()
+        mock_watchlist_table = Mock()
+        mock_users_table = Mock()
+
+        with patch.object(home_shared, '_get_env_table', side_effect=[mock_tld_table, mock_watchlist_table, mock_users_table]), \
+                patch.object(home_shared, '_tld_exists', return_value=True), \
+                patch.object(home_shared, '_watchlist_domain_exists', return_value=True), \
+                patch.object(home_shared, '_ensure_user_record') as ensure_user_record, \
+                patch.object(home_shared, '_put_watchlist_domain') as put_domain:
+            domain, success, msg = home_shared._process_submission('example.com', 'user@example.com', 'PutItem')
+
+        self.assertFalse(success)
+        self.assertEqual(domain, 'example.com')
+        self.assertIn('already exists', msg.lower())
+        ensure_user_record.assert_not_called()
+        put_domain.assert_not_called()
 
     def test_process_submission_delete_item_success(self):
         mock_tld_table = Mock()
@@ -395,6 +414,22 @@ class ProcessSubmissionTests(unittest.TestCase):
         self.assertTrue(success)
         self.assertEqual(domain, 'example.com')
         delete_domain.assert_called_once_with(mock_watchlist_table, 'user@example.com', 'example.com')
+
+    def test_process_submission_delete_item_rejects_missing_domain(self):
+        mock_tld_table = Mock()
+        mock_watchlist_table = Mock()
+        mock_users_table = Mock()
+
+        with patch.object(home_shared, '_get_env_table', side_effect=[mock_tld_table, mock_watchlist_table, mock_users_table]), \
+                patch.object(home_shared, '_tld_exists', return_value=True), \
+                patch.object(home_shared, '_watchlist_domain_exists', return_value=False), \
+                patch.object(home_shared, '_delete_watchlist_domain') as delete_domain:
+            domain, success, msg = home_shared._process_submission('example.com', 'user@example.com', 'DeleteItem')
+
+        self.assertFalse(success)
+        self.assertEqual(domain, 'example.com')
+        self.assertIn('not in your watchlist', msg.lower())
+        delete_domain.assert_not_called()
 
 
 class RenderFormTests(unittest.TestCase):
@@ -468,6 +503,11 @@ class RenderFormTests(unittest.TestCase):
         self.assertIn("activeView.name === 'domain'", html)
         self.assertIn('await showDomain(activeView.domain);', html)
 
+    def test_render_form_logoff_uses_auth_logout_route(self):
+        with patch.object(home_shared, 'LOGOUT_ENDPOINT', 'https://hello.dev.osint.4n6ir.com/logout'):
+            html = home_shared._render_form('token', {'email': 'user@example.com', 'region': 'us-east-1'}, ['example.com'], set())
+        self.assertIn('window.location.assign("https://hello.dev.osint.4n6ir.com/auth?action=logout")', html)
+
 
 class RenderResultTests(unittest.TestCase):
     def test_render_result_success_submission(self):
@@ -509,6 +549,11 @@ class RenderResultTests(unittest.TestCase):
         self.assertIn("cache: 'no-store'", html)
         self.assertIn('if (!response.ok || response.redirected) {', html)
         self.assertNotIn("window.location.href = 'https://", html)
+
+    def test_render_result_logoff_uses_auth_logout_route(self):
+        with patch.object(home_shared, 'LOGOUT_ENDPOINT', 'https://hello.dev.osint.4n6ir.com/logout'):
+            html = home_shared._render_result('Invalid domain', success=False, authorization_header='token')
+        self.assertIn('window.location.assign("https://hello.dev.osint.4n6ir.com/auth?action=logout")', html)
 
 
 class FetchUserIdentityTests(unittest.TestCase):
@@ -655,11 +700,13 @@ class PermutationAndPossibilityTests(unittest.TestCase):
             'Item': {
                 'permutations': [
                     {'permutation': 'B.example.com'},
+                    {'permutation': 'legacy1'},
                     {'permutation': 'a.example.com'},
                     'A.example.com',
+                    'legacy2',
                     None,
                 ],
-                'perm': {'L': [{'S': 'c.example.com'}, {'S': 'a.example.com'}]},
+                'perm': {'L': [{'S': 'c.example.com'}, {'S': 'a.example.com'}, {'S': 'legacy3'}]},
             }
         }
 
@@ -669,7 +716,7 @@ class PermutationAndPossibilityTests(unittest.TestCase):
         with patch.object(home_shared, '_get_env_table', return_value=table):
             values = home_shared._get_domain_permutations('example.com', 'user@example.com')
 
-        self.assertEqual(values, ['a.example.com', 'b.example.com', 'c.example.com'])
+        self.assertEqual(values, ['a', 'b', 'c', 'legacy1', 'legacy2', 'legacy3'])
 
     def test_get_domain_permutations_invalid_domain_returns_empty(self):
         self.assertEqual(home_shared._get_domain_permutations('invalid', 'user@example.com'), [])

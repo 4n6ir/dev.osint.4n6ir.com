@@ -71,7 +71,7 @@ class OsintHome(Stack):
             handler = 'home.handler',
             environment = dict(
                 API_ENDPOINT = f"https://{Config.API_DOMAIN}/home",
-                LOGOUT_ENDPOINT = f"https://{Config.SUBDOMAIN}/logout",
+                LOGOUT_ENDPOINT = f"https://{Config.API_DOMAIN}/auth?action=logout",
                 USER_INFO_ENDPOINT = f"https://{Config.SUBDOMAIN}/oauth2/userInfo"
             ),
             timeout = Duration.seconds(30),

@@ -244,7 +244,7 @@ def handler(event, _context):
     <main>
         <button class="help-button" type="button" title="OSINT Help" onclick="toggleHelp()">?</button>
         <img src="https://cdn.4n6ir.com/nofishing.png" alt="No Fishing Logo">
-        <a href="{login_url}">Log In</a>
+        <a href="{login_url}">Sign In</a>
     </main>
     <script>
         function toggleHelp() {

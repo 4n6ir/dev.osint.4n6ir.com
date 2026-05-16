@@ -210,8 +210,8 @@ def handler(_event, _context):
         <button class="help-button" type="button" title="OSINT Help" onclick="toggleHelp()">?</button>
         <img src="https://cdn.4n6ir.com/lunker.png" alt="OSINT Logo">
         <h1>Let's Fish!</h1>
-        <p>Sign in with Cognito to continue to the <b>USE1</b> regional fishing grounds.</p>
-        <a href="{login_url}">Log In</a>
+        <p>Sign in to continue to the fishing grounds.</p>
+        <a href="{login_url}">Sign In</a>
     </main>
     <script>
         function toggleHelp() {{

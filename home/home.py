@@ -134,6 +134,30 @@ def _resolve_home_api_endpoint(api_endpoint):
     return normalized
 
 
+def _resolve_logout_endpoint(logout_endpoint):
+    normalized = (logout_endpoint or '').strip()
+    if not normalized:
+        return '/auth?action=logout'
+
+    parsed = urlsplit(normalized)
+
+    # Prefer API /auth logout flow because it adds required Cognito query params.
+    if parsed.path == '/logout':
+        if parsed.scheme and parsed.netloc:
+            return urlunsplit((parsed.scheme, parsed.netloc, '/auth', 'action=logout', ''))
+        return '/auth?action=logout'
+
+    if parsed.path == '/auth' and parsed.scheme and parsed.netloc:
+        if parsed.query:
+            return normalized
+        return urlunsplit((parsed.scheme, parsed.netloc, '/auth', 'action=logout', ''))
+
+    if normalized == '/auth':
+        return '/auth?action=logout'
+
+    return normalized
+
+
 def _get_method(event):
     request_context = event.get('requestContext') or {}
     http_context = request_context.get('http') or {}
@@ -348,6 +372,70 @@ def _user_sk(email):
     return f'OSINT#{email}#'
 
 
+def _query_user_record(table, email):
+    if not email or email == 'unknown':
+        return {}
+
+    for sk in (f'OSTIN#{email}#', _user_sk(email)):
+        try:
+            response = table.query(
+                KeyConditionExpression=Key('pk').eq(_user_pk()) & Key('sk').eq(sk),
+                Limit=1,
+            )
+            items = response.get('Items', [])
+            if items:
+                return items[0]
+        except (AttributeError, BotoCoreError, ClientError, KeyError, TypeError, ValueError):
+            return {}
+
+    return {}
+
+
+def _get_user_extra_fields(table, email):
+    item = _query_user_record(table, email)
+    if not item:
+        return {}
+
+    extra_fields = {}
+    for key, value in item.items():
+        if key in ('pk', 'sk', 'email', 'region'):
+            continue
+
+        if isinstance(value, (str, int, float, bool)):
+            extra_fields[key] = str(value)
+        elif isinstance(value, (list, dict, set, tuple)):
+            try:
+                extra_fields[key] = json.dumps(value, sort_keys=True)
+            except (TypeError, ValueError):
+                extra_fields[key] = str(value)
+        elif value is None:
+            continue
+        else:
+            extra_fields[key] = str(value)
+
+    return dict(sorted(extra_fields.items(), key=lambda item: item[0]))
+
+
+def _format_user_extra_field_label(key):
+    normalized_key = str(key or '').strip().lower()
+    if not normalized_key:
+        return 'Profile Field'
+
+    label_overrides = {
+        'iterations': 'Iterations',
+        'visibility': 'Iterations',
+        'automatic': 'Iterations',
+        'frequency': 'Frequency',
+        'sponsor': 'Sponsor',
+        'monitors': 'Monitors',
+    }
+    if normalized_key in label_overrides:
+        return label_overrides[normalized_key]
+
+    humanized = normalized_key.replace('_', ' ').replace('-', ' ')
+    return ' '.join(token.capitalize() for token in humanized.split())
+
+
 def _homoglyph_permutations(sld):
     swaps = {
         'o': ['0'], '0': ['o'],
@@ -492,11 +580,11 @@ def _recommended_permutations(sld):
     return sorted(normalized)
 
 
-def _build_watchlist_permutations(sld, tld):
+def _build_watchlist_permutations(sld):
     values = _recommended_permutations(sld)
     return [
         {
-            'permutation': f'{value}.{tld}',
+            'permutation': value,
             'enabled': 'ON',
             'count': 0
         }
@@ -506,7 +594,7 @@ def _build_watchlist_permutations(sld, tld):
 
 def _put_watchlist_domain(table, email, domain):
     sld, tld = _split_domain(domain)
-    permutations = _build_watchlist_permutations(sld, tld)
+    permutations = _build_watchlist_permutations(sld)
     table.put_item(
         Item={
             'pk': _watchlist_pk(email),
@@ -526,6 +614,14 @@ def _delete_watchlist_domain(table, email, domain):
     table.delete_item(Key={'pk': _watchlist_pk(email), 'sk': _watchlist_item_sk(email, domain)})
 
 
+def _watchlist_domain_exists(table, email, domain):
+    response = table.get_item(
+        Key={'pk': _watchlist_pk(email), 'sk': _watchlist_item_sk(email, domain)},
+        ProjectionExpression='sk',
+    )
+    return bool(response.get('Item'))
+
+
 def _ensure_user_record(table, email):
     query_kwargs = {
         'KeyConditionExpression': Key('pk').eq(_user_pk()) & Key('sk').eq(_user_sk(email)),
@@ -542,8 +638,8 @@ def _ensure_user_record(table, email):
             'email': email,
             'sponsor': 'Basic User',
             'frequency': 'Daily',
-            'available': 1,
-            'limit': 100,
+            'monitors': 1,
+            'iterations': 100,
         }
     )
 
@@ -569,7 +665,7 @@ def _list_watchlist_domains(table, email):
 
     for query_kwargs in [
         {
-            'KeyConditionExpression': f'pk = OSINT# AND begins_with(sk, OSINT#{email}#)',
+            'KeyConditionExpression': Key('pk').eq(_watchlist_pk(email)) & Key('sk').begins_with(f'OSINT#{email}#'),
             'ProjectionExpression': '#domain',
             'ExpressionAttributeNames': {'#domain': 'domain'},
         },
@@ -615,8 +711,13 @@ def _process_submission(raw_domain, email, action):
 
     try:
         if normalized_action == 'deleteitem':
+            if not _watchlist_domain_exists(watchlist_table, email, domain):
+                return domain, False, 'Domain is not in your watchlist.'
             _delete_watchlist_domain(watchlist_table, email, domain)
             return domain, True, 'Deleted'
+
+        if _watchlist_domain_exists(watchlist_table, email, domain):
+            return domain, False, 'Domain already exists in your watchlist.'
 
         _ensure_user_record(users_table, email)
         _put_watchlist_domain(watchlist_table, email, domain)
@@ -961,18 +1062,29 @@ def _get_domain_permutations(domain, email=''):
     item = response.get('Item') or {}
     values = []
 
+    def _normalize_permutation_value(value):
+        normalized = _normalize_domain(value)
+        if not normalized:
+            return ''
+
+        # Permutation list should display only SLD-like values (without TLD).
+        if '.' in normalized:
+            return normalized.split('.', 1)[0]
+
+        return normalized
+
     for value in item.get('permutations', []):
         if isinstance(value, dict):
-            permutation_value = _normalize_domain(value.get('permutation', ''))
+            permutation_value = _normalize_permutation_value(value.get('permutation', ''))
             if permutation_value:
                 values.append(permutation_value)
         elif isinstance(value, str):
-            normalized = _normalize_domain(value)
+            normalized = _normalize_permutation_value(value)
             if normalized:
                 values.append(normalized)
 
     values.extend(_extract_values(item.get('perm')))
-    normalized_values = [_normalize_domain(value) for value in values if value]
+    normalized_values = [_normalize_permutation_value(value) for value in values if value]
     return sorted(set([value for value in normalized_values if value]))
 
 
@@ -1072,11 +1184,32 @@ def _get_matched_slds(domains):
     return matched_slds
 
 
-def _render_form(authorization_header, identity, domains=None, matched_slds=None):
+def _render_form(authorization_header, identity, domains=None, matched_slds=None, user_extra_fields=None):
     auth_header_json = json.dumps(authorization_header)
     api_endpoint_json = json.dumps(_resolve_home_api_endpoint(API_ENDPOINT))
+    logout_endpoint_json = json.dumps(_resolve_logout_endpoint(LOGOUT_ENDPOINT))
     safe_email = html.escape(identity.get('email', 'unknown'))
-    safe_region = html.escape(identity.get('region', 'unknown'))
+    user_extra_fields = dict(user_extra_fields or {})
+
+    # Backward compatibility: legacy records may still store `automatic` or `visibility`.
+    if 'iterations' not in user_extra_fields:
+        if 'automatic' in user_extra_fields:
+            user_extra_fields['iterations'] = user_extra_fields.pop('automatic')
+        elif 'visibility' in user_extra_fields:
+            user_extra_fields['iterations'] = user_extra_fields.pop('visibility')
+
+    ordered_user_fields = []
+    preferred_order = ['sponsor', 'frequency', 'iterations', 'monitors']
+    for key in preferred_order:
+        if key in user_extra_fields:
+            ordered_user_fields.append((key, user_extra_fields.pop(key)))
+    ordered_user_fields.extend(user_extra_fields.items())
+
+    extra_identity_rows = ''
+    for key, value in ordered_user_fields:
+        safe_key = html.escape(_format_user_extra_field_label(key))
+        safe_value = html.escape(str(value))
+        extra_identity_rows += f'<br><strong>{safe_key}:</strong> {safe_value}'
     domains = domains or []
     matched_slds = matched_slds or set()
     domains_json = json.dumps(domains)
@@ -1624,8 +1757,7 @@ def _render_form(authorization_header, identity, domains=None, matched_slds=None
 
         <h1>Gone Fishing!</h1>
         <div class="identity">
-            <strong>Email:</strong> {safe_email}<br>
-            <strong>Region:</strong> {safe_region}
+            <strong>Email:</strong> {safe_email}{extra_identity_rows}
         </div>
 
         <form id="home-form">
@@ -2004,7 +2136,7 @@ def _render_form(authorization_header, identity, domains=None, matched_slds=None
         }}
 
         function logOff() {{
-            window.location.href = '{LOGOUT_ENDPOINT}';
+            window.location.assign({logout_endpoint_json});
         }}
 
         function escapeHtml(value) {{
@@ -2417,6 +2549,7 @@ def _render_result(message, success=True, authorization_header='', operation='su
     message_color = '#166534' if success else '#b42318'
     auth_header_json = json.dumps(authorization_header)
     api_endpoint_json = json.dumps(_resolve_home_api_endpoint(API_ENDPOINT))
+    logout_endpoint_json = json.dumps(_resolve_logout_endpoint(LOGOUT_ENDPOINT))
     refresh_button = '' if success else '            <button class="refresh-button" type="button" title="Refresh Data" onclick="refreshCurrentView(event)">↺</button>\n'
 
     return f'''<!DOCTYPE html>
@@ -2630,7 +2763,7 @@ def _render_result(message, success=True, authorization_header='', operation='su
         }}
 
         function logOff() {{
-            window.location.href = {json.dumps(LOGOUT_ENDPOINT)};
+            window.location.assign({logout_endpoint_json});
         }}
 
         window.addEventListener('click', function(event) {{
@@ -2750,9 +2883,11 @@ def _handle_request(event, _context):
     else:
         identity = _fetch_user_identity(authorization_header)
         watchlist_table = _get_env_table('WATCHLIST_TABLE', 'watchlist')
+        users_table = _get_env_table('USERS_TABLE', 'users')
         domains = _list_watchlist_domains(watchlist_table, identity.get('email', 'unknown'))
         matched_slds = _get_matched_slds(domains)
-        response_html = _render_form(authorization_header, identity, domains, matched_slds)
+        user_extra_fields = _get_user_extra_fields(users_table, identity.get('email', 'unknown'))
+        response_html = _render_form(authorization_header, identity, domains, matched_slds, user_extra_fields)
 
     return {
         'statusCode': 200,
@@ -2785,6 +2920,10 @@ def create_handler(api_endpoint, logout_endpoint, user_info_endpoint):
 
 def handler(event, context):
     return _handle_request(event, context)
+
+
+def get_user_extra_fields(table, email):
+    return _get_user_extra_fields(table, email)
 
 
 # Public aliases used by test modules.

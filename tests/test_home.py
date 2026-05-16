@@ -129,9 +129,9 @@ class WatchlistTests(unittest.TestCase):
         table = Table()
         domains = home.list_watchlist_domains(table, 'user@example.com')
         self.assertEqual(domains, ['example.com'])
-        expression = str(table.last_kwargs.get('KeyConditionExpression', ''))
-        self.assertIn('OSINT#', expression)
-        self.assertIn('user@example.com', expression)
+        self.assertIn('KeyConditionExpression', table.last_kwargs)
+        self.assertEqual(table.last_kwargs.get('ProjectionExpression'), '#domain')
+        self.assertEqual(table.last_kwargs.get('ExpressionAttributeNames'), {'#domain': 'domain'})
 
     def test_process_submission_unknown_email(self):
         domain, success, message = home.process_submission('example.com', 'unknown', 'PutItem')
@@ -162,7 +162,8 @@ class WatchlistTests(unittest.TestCase):
         self.assertEqual(table.puts[0]['email'], 'user@example.com')
         self.assertEqual(table.puts[0]['sponsor'], 'Basic User')
         self.assertEqual(table.puts[0]['frequency'], 'Daily')
-        self.assertEqual(table.puts[0]['available'], 1)
+        self.assertEqual(table.puts[0]['monitors'], 1)
+        self.assertEqual(table.puts[0]['iterations'], 100)
 
     def test_ensure_user_record_skips_put_when_exists(self):
         class UsersTable:
@@ -204,12 +205,14 @@ class WatchlistTests(unittest.TestCase):
             first = table.item['permutations'][0]
             self.assertIn('permutation', first)
             self.assertEqual(first.get('enabled'), 'ON')
+            self.assertNotIn('.', first.get('permutation', ''))
 
     def test_process_submission_put_item_ensures_user_before_watchlist_put(self):
         call_order = []
 
         with patch.object(home, '_get_env_table', side_effect=[object(), object(), object()]), \
                 patch.object(home, '_tld_exists', return_value=True), \
+            patch.object(home, '_watchlist_domain_exists', return_value=False), \
                 patch.object(home, '_ensure_user_record', side_effect=lambda _table, _email: call_order.append('ensure')), \
                 patch.object(home, '_put_watchlist_domain', side_effect=lambda _table, _email, _domain: call_order.append('put')):
             domain, success, message = home.process_submission('example.com', 'user@example.com', 'PutItem')
@@ -219,13 +222,39 @@ class WatchlistTests(unittest.TestCase):
         self.assertEqual(message, 'Saved')
         self.assertEqual(call_order, ['ensure', 'put'])
 
+    def test_process_submission_put_item_rejects_duplicate_domain(self):
+        with patch.object(home, '_get_env_table', side_effect=[object(), object(), object()]), \
+                patch.object(home, '_tld_exists', return_value=True), \
+                patch.object(home, '_watchlist_domain_exists', return_value=True), \
+                patch.object(home, '_ensure_user_record') as ensure_user_record, \
+                patch.object(home, '_put_watchlist_domain') as put_domain:
+            domain, success, message = home.process_submission('example.com', 'user@example.com', 'PutItem')
+
+        self.assertFalse(success)
+        self.assertEqual(domain, 'example.com')
+        self.assertIn('already exists', message.lower())
+        ensure_user_record.assert_not_called()
+        put_domain.assert_not_called()
+
+    def test_process_submission_delete_item_rejects_missing_domain(self):
+        with patch.object(home, '_get_env_table', side_effect=[object(), object(), object()]), \
+                patch.object(home, '_tld_exists', return_value=True), \
+                patch.object(home, '_watchlist_domain_exists', return_value=False), \
+                patch.object(home, '_delete_watchlist_domain') as delete_domain:
+            domain, success, message = home.process_submission('example.com', 'user@example.com', 'DeleteItem')
+
+        self.assertFalse(success)
+        self.assertEqual(domain, 'example.com')
+        self.assertIn('not in your watchlist', message.lower())
+        delete_domain.assert_not_called()
+
 
 class RenderFormTests(unittest.TestCase):
     def test_render_form_with_empty_domains(self):
         html = home.render_form('token', {'email': 'user@example.com', 'region': 'us-east-1'}, [], set())
         self.assertIn('Gone Fishing!', html)
         self.assertIn('user@example.com', html)
-        self.assertIn('us-east-1', html)
+        self.assertNotIn('<strong>Region:</strong>', html)
         self.assertIn('Empty!', html)
 
     def test_render_form_with_matched_slds_highlights(self):
@@ -290,6 +319,105 @@ class RenderFormTests(unittest.TestCase):
             html = home.render_form('token', {'email': 'user@example.com', 'region': 'us-east-1'}, ['example.com'], {'example'})
         self.assertIn('fetch("https://api.test/home"', html)
 
+    def test_render_form_includes_user_extra_fields(self):
+        html = home.render_form(
+            'token',
+            {'email': 'user@example.com', 'region': 'us-east-1'},
+            ['example.com'],
+            {'example'},
+            {'sponsor': 'Gold', 'frequency': 'Weekly', 'monitors': '3', 'automatic': '85'},
+        )
+        sponsor_row = '<strong>Sponsor:</strong> Gold'
+        frequency_row = '<strong>Frequency:</strong> Weekly'
+        monitors_row = '<strong>Monitors:</strong> 3'
+        iterations_row = '<strong>Iterations:</strong> 85'
+
+        self.assertIn(sponsor_row, html)
+        self.assertIn(frequency_row, html)
+        self.assertIn(monitors_row, html)
+        self.assertIn(iterations_row, html)
+
+        self.assertLess(html.index(sponsor_row), html.index(frequency_row))
+        self.assertLess(html.index(frequency_row), html.index(iterations_row))
+        self.assertLess(html.index(iterations_row), html.index(monitors_row))
+
+    def test_render_form_legacy_visibility_renders_as_iterations(self):
+        html = home.render_form(
+            'token',
+            {'email': 'user@example.com', 'region': 'us-east-1'},
+            ['example.com'],
+            {'example'},
+            {'sponsor': 'Basic User', 'frequency': 'Daily', 'monitors': '1', 'visibility': '100'},
+        )
+
+        self.assertIn('<strong>Iterations:</strong> 100', html)
+        self.assertNotIn('<strong>Visibility:</strong>', html)
+
+
+class UserExtraFieldsTests(unittest.TestCase):
+    def test_get_user_extra_fields_prefers_ostin_sk(self):
+        class UsersTable:
+            def __init__(self):
+                self.queries = []
+
+            def query(self, **kwargs):
+                self.queries.append(kwargs)
+                return {
+                    'Items': [{
+                        'pk': 'OSINT#',
+                        'sk': 'OSTIN#user@example.com#',
+                        'email': 'user@example.com',
+                        'sponsor': 'Premium',
+                        'frequency': 'Daily',
+                        'monitors': 5,
+                    }]
+                }
+
+        table = UsersTable()
+        fields = home.get_user_extra_fields(table, 'user@example.com')
+
+        self.assertEqual(fields['sponsor'], 'Premium')
+        self.assertEqual(fields['frequency'], 'Daily')
+        self.assertEqual(fields['monitors'], '5')
+        self.assertNotIn('pk', fields)
+        self.assertNotIn('sk', fields)
+        self.assertNotIn('email', fields)
+        self.assertEqual(len(table.queries), 1)
+
+    def test_get_user_extra_fields_falls_back_to_osint_sk(self):
+        class UsersTable:
+            def __init__(self):
+                self.calls = 0
+
+            def query(self, **_kwargs):
+                self.calls += 1
+                if self.calls == 1:
+                    return {'Items': []}
+                return {
+                    'Items': [{
+                        'pk': 'OSINT#',
+                        'sk': 'OSINT#user@example.com#',
+                        'email': 'user@example.com',
+                        'automatic': 100,
+                    }]
+                }
+
+        fields = home.get_user_extra_fields(UsersTable(), 'user@example.com')
+        self.assertEqual(fields['automatic'], '100')
+
+    def test_get_user_extra_fields_returns_empty_on_table_error(self):
+        class UsersTable:
+            def query(self, **_kwargs):
+                raise AttributeError('query not supported')
+
+        fields = home.get_user_extra_fields(UsersTable(), 'user@example.com')
+        self.assertEqual(fields, {})
+
+    def test_render_form_logoff_uses_auth_logout_route(self):
+        with patch.object(home, 'LOGOUT_ENDPOINT', 'https://hello.dev.osint.4n6ir.com/logout'):
+            html = home.render_form('token', {'email': 'user@example.com', 'region': 'us-east-1'}, ['example.com'], {'example'})
+        self.assertIn('window.location.assign("https://hello.dev.osint.4n6ir.com/auth?action=logout")', html)
+
 
 class RenderResultTests(unittest.TestCase):
     def test_render_result_success_submission(self):
@@ -326,6 +454,11 @@ class RenderResultTests(unittest.TestCase):
         with patch.object(home, 'API_ENDPOINT', 'https://api.test'):
             html = home.render_result('Invalid domain', success=False, authorization_header='token')
         self.assertIn('fetch("https://api.test/home"', html)
+
+    def test_render_result_logoff_uses_auth_logout_route(self):
+        with patch.object(home, 'LOGOUT_ENDPOINT', 'https://hello.dev.osint.4n6ir.com/logout'):
+            html = home.render_result('Invalid domain', success=False, authorization_header='token')
+        self.assertIn('window.location.assign("https://hello.dev.osint.4n6ir.com/auth?action=logout")', html)
 
 
 class CreateHandlerTests(unittest.TestCase):
