@@ -4,6 +4,7 @@ import html
 import json
 import os
 import time
+from urllib.parse import urlsplit, urlunsplit
 
 import boto3
 from boto3.dynamodb.conditions import Key
@@ -27,6 +28,12 @@ TABLE_CACHE = {}
 IDENTITY_CACHE = {}
 IDENTITY_CACHE_TTL_SECONDS = 300
 IDENTITY_CACHE_MAX_ENTRIES = 256
+MATCHED_SLD_CACHE = {}
+MATCHED_SLD_CACHE_TTL_SECONDS = 60
+MATCHED_SLD_CACHE_MAX_ENTRIES = 256
+SEARCH_FIELDS_CACHE = {}
+SEARCH_FIELDS_CACHE_TTL_SECONDS = 60
+SEARCH_FIELDS_CACHE_MAX_ENTRIES = 32
 
 # Simple keyboard neighborhood map for replacement/insertion strategies.
 _QWERTY_NEIGHBORS = {
@@ -107,6 +114,24 @@ def _resolve_query_table_targets(env_key, default_name=''):
             targets.append(parsed_name)
 
     return targets
+
+
+def _resolve_home_api_endpoint(api_endpoint):
+    normalized = (api_endpoint or '').strip()
+    if not normalized:
+        return '/home'
+
+    parsed = urlsplit(normalized)
+    if parsed.scheme and parsed.netloc:
+        path = parsed.path or ''
+        if not path or path == '/':
+            path = '/home'
+        return urlunsplit((parsed.scheme, parsed.netloc, path, parsed.query, parsed.fragment))
+
+    if normalized in ('', '/'):
+        return '/home'
+
+    return normalized
 
 
 def _get_method(event):
@@ -202,6 +227,7 @@ def _build_identity(payload, default_region):
     )
     region = (
         payload.get('region')
+        or payload.get('custom:region')
         or payload.get('zoneinfo')
         or payload.get('locale')
         or default_region
@@ -472,6 +498,7 @@ def _build_watchlist_permutations(sld, tld):
         {
             'permutation': f'{value}.{tld}',
             'enabled': 'ON',
+            'count': 0
         }
         for value in values
     ]
@@ -542,7 +569,7 @@ def _list_watchlist_domains(table, email):
 
     for query_kwargs in [
         {
-            'KeyConditionExpression': Key('pk').eq('OSINT#') & Key('sk').begins_with(f'OSINT#{email}#'),
+            'KeyConditionExpression': f'pk = OSINT# AND begins_with(sk, OSINT#{email}#)',
             'ProjectionExpression': '#domain',
             'ExpressionAttributeNames': {'#domain': 'domain'},
         },
@@ -574,7 +601,7 @@ def _process_submission(raw_domain, email, action):
         return domain, False, msg
 
     if not email or email == 'unknown':
-        return domain, False, 'Could not determine user identity.'
+        return domain, False, 'Could not determine user identity email.'
 
     _sld, tld = _split_domain(domain)
     tld_table = _get_env_table('TLD_TABLE', 'tld')
@@ -633,20 +660,284 @@ def _collect_possibilities_from_item(item, sld):
     return output
 
 
+def _extract_domain_value(item, sld):
+    if not isinstance(item, dict):
+        return ''
+
+    for key in ('domain', 'fqdn', 'host', 'name'):
+        normalized_domain = _normalize_domain(item.get(key))
+        if normalized_domain:
+            return normalized_domain
+
+    sk_value = item.get('sk')
+    if isinstance(sk_value, str):
+        for token in sk_value.split('#'):
+            normalized_token = _normalize_domain(token)
+            if normalized_token.startswith(f'{sld}.'):
+                return normalized_token
+
+    return ''
+
+
+def _query_with_prefix(table_identifier, sld, sk_prefix):
+    domains = []
+    expression_values = {
+        ':pk': {'S': 'OSINT#'},
+        ':sk': {'S': sk_prefix},
+    }
+    query_kwargs = {
+        'TableName': table_identifier,
+        'KeyConditionExpression': 'pk = :pk AND begins_with(sk, :sk)',
+        'ExpressionAttributeValues': expression_values,
+        'ProjectionExpression': '#sk, #domain, #fqdn, #host, #name',
+        'ExpressionAttributeNames': {
+            '#sk': 'sk',
+            '#domain': 'domain',
+            '#fqdn': 'fqdn',
+            '#host': 'host',
+            '#name': 'name',
+        },
+    }
+
+    while True:
+        response = DYNAMODB_CLIENT.query(**query_kwargs)
+        for item in response.get('Items', []):
+            normalized_item = {
+                key: next(iter(value.values())) if isinstance(value, dict) and value else value
+                for key, value in item.items()
+            }
+            normalized_domain = _extract_domain_value(normalized_item, sld)
+            if normalized_domain:
+                domains.append(normalized_domain)
+
+        last_evaluated_key = response.get('LastEvaluatedKey')
+        if not last_evaluated_key:
+            break
+        query_kwargs['ExclusiveStartKey'] = last_evaluated_key
+
+    return domains
+
+
+def _query_paginated_domains(table_identifier, sld):
+    prefixes = [
+        f'OSINT#{sld}#',
+        f'OSINT#{sld}',
+    ]
+    all_domains = []
+
+    for prefix in prefixes:
+        try:
+            all_domains.extend(_query_with_prefix(table_identifier, sld, prefix))
+        except (BotoCoreError, ClientError, KeyError, TypeError) as exc:
+            print(f'WM query failed for prefix {prefix} on table {table_identifier}: {exc}')
+            continue
+
+    return sorted(set(all_domains))
+
+
+def _load_section_domains(sld, *env_keys):
+    table_identifiers = _resolve_table_identifiers(*env_keys)
+    if not table_identifiers:
+        return []
+
+    for table_identifier in table_identifiers:
+        domains = _query_paginated_domains(table_identifier, sld)
+        if domains:
+            return domains
+
+    return []
+
+
+def _partition_suspect_domains(osint_domains, malware_domains):
+    def _normalize_and_dedupe(domains):
+        normalized = []
+        seen = set()
+
+        for domain in domains or []:
+            normalized_domain = _normalize_domain(domain)
+            is_valid, _ = _validate_domain(normalized_domain)
+            if not is_valid or normalized_domain in seen:
+                continue
+
+            seen.add(normalized_domain)
+            normalized.append(normalized_domain)
+
+        return normalized
+
+    normalized_osint = _normalize_and_dedupe(osint_domains)
+    normalized_malware = _normalize_and_dedupe(malware_domains)
+    malware_set = set(normalized_malware)
+    filtered_osint = [domain for domain in normalized_osint if domain not in malware_set]
+
+    return {
+        'openSourceIntelligence': filtered_osint,
+        'domainsMonitorSubscription': normalized_malware,
+    }
+
+
+def _normalize_search_field(value):
+    normalized_value = _normalize_domain(value)
+    if not normalized_value:
+        return ''
+
+    if '.' in normalized_value:
+        return normalized_value.split('.', 1)[0]
+
+    return normalized_value
+
+
+def _extract_search_field_value(item):
+    if not isinstance(item, dict):
+        return ''
+
+    for key in ('search', 'searchField', 'searchfield', 'sld'):
+        normalized_value = _normalize_search_field(item.get(key))
+        if normalized_value:
+            return normalized_value
+
+    return ''
+
+
+def _query_search_fields(table_identifier):
+    search_fields = []
+    expression_values = {
+        ':pk': {'S': 'OSINT#'},
+        ':sk': {'S': 'OSINT#'},
+    }
+    query_kwargs = {
+        'TableName': table_identifier,
+        'KeyConditionExpression': 'pk = :pk AND begins_with(sk, :sk)',
+        'ExpressionAttributeValues': expression_values,
+        'ProjectionExpression': '#sk, #search, #searchField, #searchfield, #sld',
+        'ExpressionAttributeNames': {
+            '#sk': 'sk',
+            '#search': 'search',
+            '#searchField': 'searchField',
+            '#searchfield': 'searchfield',
+            '#sld': 'sld',
+        },
+    }
+
+    while True:
+        response = DYNAMODB_CLIENT.query(**query_kwargs)
+        for item in response.get('Items', []):
+            normalized_item = {
+                key: next(iter(value.values())) if isinstance(value, dict) and value else value
+                for key, value in item.items()
+            }
+            search_field = _extract_search_field_value(normalized_item)
+            if search_field:
+                search_fields.append(search_field)
+
+        last_evaluated_key = response.get('LastEvaluatedKey')
+        if not last_evaluated_key:
+            break
+        query_kwargs['ExclusiveStartKey'] = last_evaluated_key
+
+    return sorted(set(search_fields))
+
+
+def _get_cached_matched_slds(cache_key):
+    cached_entry = MATCHED_SLD_CACHE.get(cache_key)
+    if not cached_entry:
+        return None
+
+    cached_at, matched_slds = cached_entry
+    if (time.time() - cached_at) > MATCHED_SLD_CACHE_TTL_SECONDS:
+        MATCHED_SLD_CACHE.pop(cache_key, None)
+        return None
+
+    return set(matched_slds)
+
+
+def _cache_matched_slds(cache_key, matched_slds):
+    if len(MATCHED_SLD_CACHE) >= MATCHED_SLD_CACHE_MAX_ENTRIES:
+        oldest_key = min(MATCHED_SLD_CACHE, key=lambda key: MATCHED_SLD_CACHE[key][0])
+        MATCHED_SLD_CACHE.pop(oldest_key, None)
+
+    MATCHED_SLD_CACHE[cache_key] = (time.time(), sorted(set(matched_slds)))
+
+
+def _get_cached_search_fields_entry(table_identifier):
+    cached_entry = SEARCH_FIELDS_CACHE.get(table_identifier)
+    if not cached_entry:
+        return None
+
+    cached_at, search_fields = cached_entry
+    if (time.time() - cached_at) > SEARCH_FIELDS_CACHE_TTL_SECONDS:
+        SEARCH_FIELDS_CACHE.pop(table_identifier, None)
+        return None
+
+    return set(search_fields)
+
+
+def _cache_search_fields(table_identifier, search_fields):
+    if len(SEARCH_FIELDS_CACHE) >= SEARCH_FIELDS_CACHE_MAX_ENTRIES:
+        oldest_key = min(SEARCH_FIELDS_CACHE, key=lambda key: SEARCH_FIELDS_CACHE[key][0])
+        SEARCH_FIELDS_CACHE.pop(oldest_key, None)
+
+    SEARCH_FIELDS_CACHE[table_identifier] = (time.time(), sorted(set(search_fields)))
+
+
+def _get_cached_search_fields(table_identifier):
+    cached_search_fields = _get_cached_search_fields_entry(table_identifier)
+    if cached_search_fields is not None:
+        return cached_search_fields
+
+    search_fields = set(_query_search_fields(table_identifier))
+    _cache_search_fields(table_identifier, search_fields)
+    return search_fields
+
+
+def _get_search_field_matches(domains):
+    normalized_slds = set()
+    for domain in domains or []:
+        normalized_domain = _normalize_domain(domain)
+        is_valid, _ = _validate_domain(normalized_domain)
+        if not is_valid:
+            continue
+
+        sld, _ = _split_domain(normalized_domain)
+        normalized_slds.add(sld)
+
+    if not normalized_slds:
+        return set()
+
+    search_fields = set()
+    for env_key in ('WM_DAILYUPDATE', 'WM_DAILYREMOVE', 'WM_MALWARE', 'WM_OSINT'):
+        for table_identifier in _resolve_table_identifiers(env_key):
+            try:
+                search_fields.update(_get_cached_search_fields(table_identifier))
+            except (BotoCoreError, ClientError, KeyError, TypeError) as exc:
+                print(f'Search-field query failed on table {table_identifier}: {exc}')
+
+    return normalized_slds.intersection(search_fields)
+
+
 def _get_domain_sections(domain):
     normalized_domain = _normalize_domain(domain)
     is_valid, _ = _validate_domain(normalized_domain)
     if not is_valid:
-        return {
-            'suspect': {'openSourceIntelligence': [], 'domainsMonitorSubscription': []},
-            'newRegistrations': {'daily': [], 'weekly': [], 'monthly': []},
-            'expiredRegistrations': {'daily': [], 'weekly': [], 'monthly': []},
-        }
+        return {}
+
+    sld, _ = _split_domain(normalized_domain)
+    suspect_domains = _partition_suspect_domains(
+        _load_section_domains(sld, 'WM_OSINT'),
+        _load_section_domains(sld, 'WM_MALWARE'),
+    )
 
     return {
-        'suspect': {'openSourceIntelligence': [], 'domainsMonitorSubscription': []},
-        'newRegistrations': {'daily': [], 'weekly': [], 'monthly': []},
-        'expiredRegistrations': {'daily': [], 'weekly': [], 'monthly': []},
+        'suspect': suspect_domains,
+        'newRegistrations': {
+            'daily': _load_section_domains(sld, 'WM_DAILYUPDATE'),
+            'weekly': _load_section_domains(sld, 'WM_WEEKLYUPDATE'),
+            'monthly': _load_section_domains(sld, 'WM_MONTHLY', 'WM_MONTHLYUPDATE'),
+        },
+        'expiredRegistrations': {
+            'daily': _load_section_domains(sld, 'WM_DAILYREMOVE'),
+            'weekly': _load_section_domains(sld, 'WM_WEEKLYREMOVE'),
+            'monthly': _load_section_domains(sld, 'WM_MONTHLYREMOVE'),
+        },
     }
 
 
@@ -767,19 +1058,23 @@ def _normalize_domain_list(domains):
 
 
 def _get_matched_slds(domains):
-    matched = set()
-    for domain in _normalize_domain_list(domains):
-        is_valid, _ = _validate_domain(domain)
-        if not is_valid:
-            continue
-        sld, _ = _split_domain(domain)
-        if sld:
-            matched.add(sld)
-    return matched
+    normalized_domains = _normalize_domain_list(domains)
+    if not normalized_domains:
+        return set()
+
+    cache_key = tuple(normalized_domains)
+    cached_match = _get_cached_matched_slds(cache_key)
+    if cached_match is not None:
+        return cached_match
+
+    matched_slds = _get_search_field_matches(normalized_domains)
+    _cache_matched_slds(cache_key, matched_slds)
+    return matched_slds
 
 
 def _render_form(authorization_header, identity, domains=None, matched_slds=None):
     auth_header_json = json.dumps(authorization_header)
+    api_endpoint_json = json.dumps(_resolve_home_api_endpoint(API_ENDPOINT))
     safe_email = html.escape(identity.get('email', 'unknown'))
     safe_region = html.escape(identity.get('region', 'unknown'))
     domains = domains or []
@@ -829,14 +1124,503 @@ def _render_form(authorization_header, identity, domains=None, matched_slds=None
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>Gone Fishing!</title>
+    <style>
+        body {{
+            font-family: sans-serif;
+            margin: 0;
+            background: #f4f7fb;
+            color: #10233c;
+        }}
+
+        main {{
+            position: relative;
+            max-width: 540px;
+            margin: 48px auto;
+            padding: 32px;
+            background: #ffffff;
+            border-radius: 16px;
+            box-shadow: 0 18px 40px rgba(16, 35, 60, 0.12);
+        }}
+
+        img {{
+            display: block;
+            margin: 0 auto 16px;
+            max-width: 220px;
+        }}
+
+        h1 {{
+            margin: 0 0 8px;
+            text-align: center;
+        }}
+
+        .identity {{
+            margin: 0 0 24px;
+            padding: 12px 14px;
+            border: 1px solid #c6d3e1;
+            border-radius: 10px;
+            background: #f8fbff;
+            text-align: left;
+            line-height: 1.5;
+        }}
+
+        label {{
+            display: block;
+            font-weight: 600;
+            margin-bottom: 8px;
+        }}
+
+        input[type="text"] {{
+            width: 100%;
+            padding: 12px;
+            margin-bottom: 18px;
+            border: 1px solid #c6d3e1;
+            border-radius: 10px;
+            box-sizing: border-box;
+        }}
+
+        .options {{
+            display: flex;
+            gap: 18px;
+            margin-bottom: 24px;
+        }}
+
+        .actions {{
+            text-align: center;
+        }}
+
+        .actions .btn-primary {{
+            margin-top: 0;
+        }}
+
+        .btn-primary {{
+            display: inline-block;
+            margin-top: 16px;
+            border: 0;
+            border-radius: 999px;
+            background: #0e7490;
+            color: #ffffff;
+            cursor: pointer;
+            font-size: 1rem;
+            padding: 12px 28px;
+            text-decoration: none;
+        }}
+
+        .actions button {{
+            margin-top: 0;
+            border: 0;
+            border-radius: 999px;
+            background: #0e7490;
+            color: #ffffff;
+            cursor: pointer;
+            font-size: 1rem;
+            padding: 12px 28px;
+        }}
+
+        .domains {{
+            margin-top: 24px;
+            text-align: left;
+            border-top: 1px solid #dbe5f0;
+            padding-top: 16px;
+        }}
+
+        .domains h2 {{
+            margin: 0 0 10px;
+            font-size: 1rem;
+        }}
+
+        .domains a {{
+            color: #0e7490;
+            text-decoration: none;
+        }}
+
+        .domains a.matched-domain {{
+            font-weight: 800;
+        }}
+
+        .domains a:hover {{
+            text-decoration: underline;
+        }}
+
+        .domains-empty {{
+            margin: 0;
+            text-align: left;
+        }}
+
+        .domain-sections {{
+            margin-top: 24px;
+            border-top: 1px solid #dbe5f0;
+            padding-top: 16px;
+            text-align: left;
+        }}
+
+        .domain-sections h3 {{
+            margin: 16px 0 8px;
+            font-size: 1rem;
+            color: #10233c;
+        }}
+
+        .domain-sections h3:first-child {{
+            margin-top: 0;
+        }}
+
+        .domain-sections h4 {{
+            margin: 12px 0 8px;
+            font-size: 0.95rem;
+            font-weight: 400;
+            color: #10233c;
+            text-decoration: underline;
+        }}
+
+        .domain-sections details.section-toggle {{
+            margin: 10px 0;
+            border: 1px solid #dbe5f0;
+            border-radius: 8px;
+            background: #f8fafc;
+        }}
+
+        .domain-sections details.section-toggle > summary {{
+            cursor: pointer;
+            list-style: none;
+            padding: 10px 12px;
+            font-size: 0.95rem;
+            color: #10233c;
+            text-decoration: underline;
+            user-select: none;
+        }}
+
+        .domain-sections details.section-toggle > summary::-webkit-details-marker {{
+            display: none;
+        }}
+
+        .domain-sections details.section-toggle > summary::before {{
+            content: '+';
+            display: inline-block;
+            width: 16px;
+            margin-right: 8px;
+            font-size: 1rem;
+            font-weight: 700;
+            line-height: 1;
+            text-align: center;
+            color: #0e7490;
+        }}
+
+        .domain-sections details.section-toggle[open] > summary::before {{
+            content: '-';
+        }}
+
+        .domain-sections details.section-toggle > ul,
+        .domain-sections details.section-toggle > ol {{
+            margin: 0 0 12px;
+            padding-left: 34px;
+            padding-right: 12px;
+        }}
+
+        .domain-sections .section-header-alert {{
+            color: #ff0000;
+        }}
+
+        .domain-sections .section-header-warning {{
+            color: #ff8c00;
+        }}
+
+        .domain-sections .attention-text {{
+            color: #ff8c00;
+            font-weight: 800;
+        }}
+
+        .domain-sections .exact-sld-text {{
+            color: #ff0000;
+            font-weight: 800;
+        }}
+
+        .card-actions {{
+            position: absolute;
+            top: 16px;
+            right: 16px;
+            display: flex;
+            gap: 8px;
+        }}
+
+        .help-button,
+        .logoff-button,
+        .refresh-button {{
+            width: 34px;
+            height: 34px;
+            border: 1px solid #cbd5e1;
+            border-radius: 50%;
+            background: #ffffff;
+            color: #10233c;
+            font-weight: 700;
+            line-height: 1;
+            cursor: pointer;
+        }}
+
+        .help-modal-overlay {{
+            position: fixed;
+            inset: 0;
+            display: none;
+            align-items: center;
+            justify-content: center;
+            background: rgba(16, 35, 60, 0.45);
+            padding: 16px;
+            z-index: 1000;
+        }}
+
+        .help-modal-overlay.open {{
+            display: flex;
+        }}
+
+        .help-modal {{
+            width: min(420px, 100%);
+            padding: 18px 18px 14px;
+            border: 1px solid #dbe4ee;
+            border-radius: 14px;
+            background: #ffffff;
+            box-shadow: 0 18px 36px rgba(16, 35, 60, 0.2);
+            text-align: left;
+        }}
+
+        .help-close {{
+            display: inline-block;
+            margin-top: 12px;
+            border: 0;
+            border-radius: 999px;
+            background: #0e7490;
+            color: #ffffff;
+            font-size: 1rem;
+            padding: 12px 28px;
+            cursor: pointer;
+        }}
+
+        .help-button:hover,
+        .logoff-button:hover,
+        .refresh-button:hover {{
+            background: #f8fafc;
+        }}
+
+        .refresh-button:disabled {{
+            opacity: 0.6;
+            cursor: not-allowed;
+        }}
+
+        body.modal-open {{
+            overflow: hidden;
+        }}
+
+        .help-modal-overlay {{
+            position: fixed;
+            inset: 0;
+            display: none;
+            align-items: center;
+            justify-content: center;
+            background: rgba(16, 35, 60, 0.45);
+            padding: 16px;
+            z-index: 1000;
+        }}
+
+        .help-modal-overlay.open {{
+            display: flex;
+        }}
+
+        .help-modal {{
+            width: min(420px, 100%);
+            padding: 18px 18px 14px;
+            border: 1px solid #dbe4ee;
+            border-radius: 14px;
+            background: #ffffff;
+            box-shadow: 0 18px 36px rgba(16, 35, 60, 0.2);
+            text-align: left;
+            max-height: 80vh;
+            overflow-y: auto;
+        }}
+
+        .help-modal h2 {{
+            margin: 0 0 12px;
+            font-size: 1rem;
+        }}
+
+        .help-modal h3 {{
+            margin: 14px 0 8px;
+            font-size: 0.98rem;
+            color: #10233c;
+        }}
+
+        .help-modal h4 {{
+            margin: 12px 0 8px;
+            font-size: 0.92rem;
+            color: #10233c;
+        }}
+
+        .help-steps {{
+            margin: 0;
+            padding-left: 20px;
+            color: #486581;
+            font-size: 0.92rem;
+        }}
+
+        .help-rules {{
+            margin: 0;
+            padding-left: 20px;
+            color: #486581;
+            font-size: 0.9rem;
+        }}
+
+        .help-rules li {{
+            margin-bottom: 8px;
+        }}
+
+        .help-steps li {{
+            margin-bottom: 12px;
+        }}
+
+        .help-steps span {{
+            display: block;
+            margin-bottom: 6px;
+            font-weight: 600;
+            color: #10233c;
+        }}
+
+        .help-steps img {{
+            display: block;
+            max-width: 100%;
+            border-radius: 8px;
+            border: 1px solid #dbe4ee;
+            margin: 0;
+        }}
+
+        .help-close {{
+            display: inline-block;
+            margin-top: 12px;
+            border: 0;
+            border-radius: 999px;
+            background: #0e7490;
+            color: #ffffff;
+            font-size: 1rem;
+            padding: 12px 28px;
+            cursor: pointer;
+        }}
+
+        .inline-link {{
+            color: #0e7490;
+            text-decoration: none;
+        }}
+
+        .inline-link:hover {{
+            text-decoration: underline;
+        }}
+
+        .toolbar {{
+            position: absolute;
+            top: 16px;
+            right: 16px;
+            display: flex;
+            gap: 8px;
+        }}
+
+        .help-button,
+        .logoff-button,
+        .refresh-button {{
+            width: 34px;
+            height: 34px;
+            border: 1px solid #cbd5e1;
+            border-radius: 50%;
+            background: #ffffff;
+            color: #10233c;
+            font-weight: 700;
+            line-height: 1;
+            cursor: pointer;
+        }}
+
+        .refresh-button:disabled {{
+            opacity: 0.6;
+            cursor: not-allowed;
+        }}
+
+        #refresh-error-banner {{
+            margin: 0 0 12px;
+            padding: 10px 12px;
+            border: 1px solid #f5c2c7;
+            border-radius: 10px;
+            background: #fff5f5;
+            color: #b42318;
+            font-size: 0.92rem;
+        }}
+    </style>
 </head>
 <body>
+    <section id="lunker-help" class="help-modal-overlay" aria-hidden="true" aria-live="polite">
+        <div class="help-modal" role="dialog" aria-modal="true" aria-label="Lunker Help">
+            <h2 style="text-align:center">Lunker Help</h2>
+
+            <h3>Add Domain</h3>
+            <ol class="help-steps">
+                <li>
+                    <span>Step 1: Enter a Domain</span>
+                    In the Domain field, enter a second-level domain (for example: example.com), keep <b>Add</b> selected, then click <b>Submit</b>.
+                    <img src="https://cdn.lukach.io/help/add-domain.png" alt="Add Domain">
+                </li>
+                <li>
+                    <span>Step 2: Domain Validation Runs</span>
+                    Client-side validation runs before submit continues.
+                    <img src="https://cdn.lukach.io/help/domain-validation.png" alt="Domain Validation">
+                </li>
+                <li>
+                    <span>Step 3: Submission Failed Case</span>
+                    If backend validation fails, the app shows a failed submission result.
+                    <img src="https://cdn.lukach.io/help/submission-failed.png" alt="Submission Failed">
+                </li>
+                <li>
+                    <span>Step 4: Successful Add</span>
+                    If all checks pass, the domain is stored and success is shown.
+                    <img src="https://cdn.lukach.io/help/successful-add.png" alt="Successful Add">
+                </li>
+            </ol>
+
+            <h4>Domain Validation On Submit</h4>
+            <ul class="help-rules">
+                <li>Domain is required (cannot be empty).</li>
+                <li>Must include one dot and exactly two labels (example.com format).</li>
+                <li>No subdomains are allowed.</li>
+                <li>Second-level label regex: starts/ends alphanumeric, dashes allowed only inside.</li>
+                <li>Top-level label regex: 2-63 chars using alphanumeric or dash.</li>
+                <li>Entry is normalized to lowercase and trimmed.</li>
+            </ul>
+
+            <h4>Validation That Produces Submission Failed</h4>
+            <ul class="help-rules">
+                <li>Client-side validation rules above fail.</li>
+                <li>User email cannot be resolved from token (unknown identity).</li>
+                <li>Top-level domain is not found in the TLD table.</li>
+                <li>POST request returns non-OK HTTP status.</li>
+                <li>Network or runtime fetch error during submit.</li>
+            </ul>
+
+            <h3>Remove Domain</h3>
+            <ol class="help-steps">
+                <li>
+                    <span>Step 1: Select Remove and Submit</span>
+                    Enter an existing domain, select <b>Remove</b>, then click <b>Submit</b>.
+                    <img src="https://cdn.lukach.io/help/remove-domain.png" alt="Remove Domain">
+                </li>
+                <li>
+                    <span>Step 2: Successful Delete</span>
+                    If the request succeeds, the domain is removed and a success result is shown.
+                    <img src="https://cdn.lukach.io/help/successful-delete.png" alt="Successful Delete">
+                </li>
+            </ol>
+            <div style="text-align:center">
+                <button class="help-close" type="button" onclick="closeHelp()">Close</button>
+            </div>
+        </div>
+    </section>
     <main>
-        <div class="toolbar">
-            <button class="help-button" type="button" title="OSINT Help" onclick="toggleHelp()">?</button>
-            <button class="refresh-button" type="button" title="Refresh Data" onclick="refreshCurrentView(event)">R</button>
+        <div class="card-actions">
+            <button class="help-button" type="button" title="Lunker Help" onclick="toggleHelp()">?</button>
+            <button class="refresh-button" type="button" title="Refresh Data" onclick="refreshCurrentView(event)">↺</button>
             <button class="logoff-button" type="button" title="Cognito Log Off" onclick="logOff()">X</button>
         </div>
+
+        <img src="https://cdn.lukach.io/lunker.png" alt="Lunker Logo">
 
         <h1>Gone Fishing!</h1>
         <div class="identity">
@@ -902,27 +1686,76 @@ def _render_form(authorization_header, identity, domains=None, matched_slds=None
             }}
         }}
 
+        function validateDomain(domain) {{
+            const issues = [];
+            if (!domain) {{
+                issues.push('Domain is required.');
+            }}
+
+            const labels = String(domain || '').split('.');
+            if (labels.length < 2 || (labels.length === 2 && labels[1] === '')) {{
+                issues.push('Domain must include a single dot (e.g. example.com).');
+            }}
+            if (labels.length !== 2) {{
+                issues.push('Domain must contain exactly one dot (no subdomains allowed).');
+            }}
+
+            const sld = labels[0] || '';
+            const tld = labels[1] || '';
+            if (sld && !/^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$/.test(sld)) {{
+                issues.push('Second-level label must start/end with an alphanumeric character.');
+            }}
+            if (tld && !/^[a-z0-9-]{{2,63}}$/.test(tld)) {{
+                issues.push('Top-level label must be 2-63 chars using alphanumeric or dash.');
+            }}
+
+            return issues;
+        }}
+
         async function submitHomeForm() {{
             const form = document.getElementById('home-form');
             const formData = new FormData(form);
             const action = formData.get('action');
             const entry = formData.get('entry');
             const authHeader = {auth_header_json};
+            const normalizedEntry = (entry || '').trim().toLowerCase();
+            const entryPrint = document.getElementById('entry-print');
 
-            const response = await fetch('{API_ENDPOINT}', {{
-                method: 'POST',
-                credentials: 'include',
-                cache: 'no-store',
-                headers: {{
-                    'Content-Type': 'application/json',
-                    ...(authHeader ? {{ 'Authorization': authHeader }} : {{}})
-                }},
-                body: JSON.stringify({{ action: action, entry: entry }})
-            }});
-            const htmlBody = await response.text();
-            document.open();
-            document.write(htmlBody);
-            document.close();
+            document.getElementById('entry').value = normalizedEntry;
+            const issues = validateDomain(normalizedEntry);
+            if (issues.length > 0) {{
+                entryPrint.style.color = '#b42318';
+                entryPrint.innerHTML = issues.join('<br>');
+                return;
+            }}
+
+            entryPrint.style.color = '#166534';
+            entryPrint.textContent = 'Submitting…';
+
+            try {{
+                const response = await fetch({api_endpoint_json}, {{
+                    method: 'POST',
+                    credentials: 'include',
+                    cache: 'no-store',
+                    headers: {{
+                        'Content-Type': 'application/json',
+                        ...(authHeader ? {{ 'Authorization': authHeader }} : {{}})
+                    }},
+                    body: JSON.stringify({{ action, entry: normalizedEntry }})
+                }});
+                if (!response.ok) {{
+                    entryPrint.style.color = '#b42318';
+                    entryPrint.textContent = 'Submission failed: HTTP ' + response.status;
+                    return;
+                }}
+                const htmlBody = await response.text();
+                document.open();
+                document.write(htmlBody);
+                document.close();
+            }} catch (err) {{
+            entryPrint.style.color = '#b42318';
+            entryPrint.textContent = 'Submission failed: ' + err.message;
+            }}
         }}
 
         async function goHome() {{
@@ -932,7 +1765,7 @@ def _render_form(authorization_header, identity, domains=None, matched_slds=None
             }};
             const authHeader = {auth_header_json} || '';
             try {{
-                const r = await fetch('{API_ENDPOINT}', {{
+                const r = await fetch({api_endpoint_json}, {{
                     method: 'GET',
                     credentials: 'include',
                     cache: 'no-store',
@@ -946,8 +1779,8 @@ def _render_form(authorization_header, identity, domains=None, matched_slds=None
                 document.write(h);
                 document.close();
             }} catch (err) {{
-                console.error('Failed to refresh home view.', err);
-                showRefreshError('Failed to refresh home view. Please try again.');
+                console.error('Failed to load home view.', err);
+                showRefreshError('Failed to load home view. Please try again.');
             }}
         }}
 
@@ -1000,7 +1833,7 @@ def _render_form(authorization_header, identity, domains=None, matched_slds=None
             const poss = Number.isFinite(payload.possibilities) ? payload.possibilities : 0;
             const domainLiteral = JSON.stringify(String(domain || '')).replace(/"/g, '&quot;');
             container.innerHTML =
-                '<button class="refresh-button" type="button" title="Refresh Data" onclick="refreshCurrentView(event)">R</button>' +
+                '<button class="refresh-button" type="button" title="Refresh Data" onclick="refreshCurrentView(event)">↺</button>' +
                 '<p><strong>Domain:</strong> ' + domain + '</p>' +
                 '<p><strong>Permutations:</strong> <a class="inline-link" href="#" onclick="showPermutations(' + domainLiteral + '); return false;">' + String(perms) + '</a></p>' +
                 '<p><strong>Possibilities:</strong> <a class="inline-link" href="#" onclick="showPossibilities(' + domainLiteral + '); return false;">' + String(poss) + '</a></p>' +
@@ -1014,7 +1847,7 @@ def _render_form(authorization_header, identity, domains=None, matched_slds=None
             const domainLiteral = JSON.stringify(String(domain || '')).replace(/"/g, '&quot;');
             const rows = list.length ? '<ol>' + list.map(item => '<li>' + item + '</li>').join('') + '</ol>' : '<ul><li>Empty!</li></ul>';
             container.innerHTML =
-                '<button class="refresh-button" type="button" title="Refresh Data" onclick="refreshCurrentView(event)">R</button>' +
+                '<button class="refresh-button" type="button" title="Refresh Data" onclick="refreshCurrentView(event)">↺</button>' +
                 '<h3>Permutations</h3>' + rows +
                 '<a href="#" onclick="showDomain(' + domainLiteral + '); return false;">Back</a>';
         }}
@@ -1025,7 +1858,7 @@ def _render_form(authorization_header, identity, domains=None, matched_slds=None
             const domainLiteral = JSON.stringify(String(domain || '')).replace(/"/g, '&quot;');
             const rows = list.length ? '<ol>' + list.map(item => '<li>' + item + '</li>').join('') + '</ol>' : '<ul><li>Empty!</li></ul>';
             container.innerHTML =
-                '<button class="refresh-button" type="button" title="Refresh Data" onclick="refreshCurrentView(event)">R</button>' +
+                '<button class="refresh-button" type="button" title="Refresh Data" onclick="refreshCurrentView(event)">↺</button>' +
                 '<h3>Possibilities</h3>' + rows +
                 '<a href="#" onclick="showDomain(' + domainLiteral + '); return false;">Back</a>';
         }}
@@ -1034,12 +1867,12 @@ def _render_form(authorization_header, identity, domains=None, matched_slds=None
             if (domainSectionsAbortController) {{
                 domainSectionsAbortController.abort();
             }}
-            const requestController = new AbortController();
-            domainSectionsAbortController = requestController;
+            domainSectionsAbortController = new AbortController();
+            const requestController = domainSectionsAbortController;
 
             const authHeader = {auth_header_json} || '';
             try {{
-                const response = await fetch('{API_ENDPOINT}', {{
+                const response = await fetch({api_endpoint_json}, {{
                     method: 'POST',
                     credentials: 'include',
                     cache: 'no-store',
@@ -1066,12 +1899,12 @@ def _render_form(authorization_header, identity, domains=None, matched_slds=None
             if (domainPermutationsAbortController) {{
                 domainPermutationsAbortController.abort();
             }}
-            const requestController = new AbortController();
-            domainPermutationsAbortController = requestController;
+            domainPermutationsAbortController = new AbortController();
+            const requestController = domainPermutationsAbortController;
 
             const authHeader = {auth_header_json} || '';
             try {{
-                const response = await fetch('{API_ENDPOINT}', {{
+                const response = await fetch({api_endpoint_json}, {{
                     method: 'POST',
                     credentials: 'include',
                     cache: 'no-store',
@@ -1099,12 +1932,12 @@ def _render_form(authorization_header, identity, domains=None, matched_slds=None
             if (domainPossibilitiesAbortController) {{
                 domainPossibilitiesAbortController.abort();
             }}
-            const requestController = new AbortController();
-            domainPossibilitiesAbortController = requestController;
+            domainPossibilitiesAbortController = new AbortController();
+            const requestController = domainPossibilitiesAbortController;
 
             const authHeader = {auth_header_json} || '';
             try {{
-                const response = await fetch('{API_ENDPOINT}', {{
+                const response = await fetch({api_endpoint_json}, {{
                     method: 'POST',
                     credentials: 'include',
                     cache: 'no-store',
@@ -1158,9 +1991,417 @@ def _render_form(authorization_header, identity, domains=None, matched_slds=None
             renderPossibilitiesView(domain, possibilities);
         }}
 
-        function toggleHelp() {{}}
-        function closeHelp() {{}}
-        function logOff() {{}}
+        function toggleHelp() {{
+            const modal = document.getElementById('lunker-help');
+            modal.classList.toggle('open');
+            document.body.classList.toggle('modal-open', modal.classList.contains('open'));
+        }}
+
+        function closeHelp() {{
+            const modal = document.getElementById('lunker-help');
+            modal.classList.remove('open');
+            document.body.classList.remove('modal-open');
+        }}
+
+        function logOff() {{
+            window.location.href = '{LOGOUT_ENDPOINT}';
+        }}
+
+        function escapeHtml(value) {{
+            return String(value || '')
+                .replace(/&/g, '&amp;')
+                .replace(/</g, '&lt;')
+                .replace(/>/g, '&gt;');
+        }}
+
+        function normalizeDomainKey(value) {{
+            return String(value || '').trim().toLowerCase();
+        }}
+
+        function extractSld(value) {{
+            const normalized = normalizeDomainKey(value);
+            if (!normalized) {{
+                return '';
+            }}
+
+            return normalized.includes('.') ? normalized.split('.', 1)[0] : normalized;
+        }}
+
+        function containsPermutationMatch(item, permutationTerms) {{
+            const normalizedItem = normalizeDomainKey(item);
+            if (!normalizedItem) {{
+                return false;
+            }}
+
+            return (Array.isArray(permutationTerms) ? permutationTerms : []).some(term => {{
+                const normalizedTerm = normalizeDomainKey(term);
+                return normalizedTerm && normalizedItem.includes(normalizedTerm);
+            }});
+        }}
+
+        function markSubstringMatches(styleMap, normalizedText, term, styleCode) {{
+            const normalizedTerm = normalizeDomainKey(term);
+            if (!normalizedTerm) {{
+                return;
+            }}
+
+            let startIndex = 0;
+            while (startIndex < normalizedText.length) {{
+                const matchIndex = normalizedText.indexOf(normalizedTerm, startIndex);
+                if (matchIndex === -1) {{
+                    break;
+                }}
+
+                const endIndex = matchIndex + normalizedTerm.length;
+                for (let idx = matchIndex; idx < endIndex; idx += 1) {{
+                    styleMap[idx] = Math.max(styleMap[idx], styleCode);
+                }}
+
+                startIndex = endIndex;
+            }}
+        }}
+
+        function highlightDomainSubstrings(item, exactTerms, permutationTerms) {{
+            const rawText = String(item || '');
+            const normalizedText = rawText.toLowerCase();
+            if (!rawText) {{
+                return '';
+            }}
+
+            const styleMap = new Array(rawText.length).fill(0);
+            const safePermutationTerms = Array.isArray(permutationTerms) ? permutationTerms : [];
+
+            safePermutationTerms
+                .map(term => normalizeDomainKey(term))
+                .filter(term => term)
+                .sort((a, b) => b.length - a.length)
+                .forEach(term => markSubstringMatches(styleMap, normalizedText, term, 1));
+
+            const safeExactTerms = (Array.isArray(exactTerms) ? exactTerms : [exactTerms])
+                .map(term => normalizeDomainKey(term))
+                .filter(term => term)
+                .sort((a, b) => b.length - a.length);
+            safeExactTerms.forEach(term => markSubstringMatches(styleMap, normalizedText, term, 2));
+
+            if (!styleMap.some(value => value > 0)) {{
+                return escapeHtml(rawText);
+            }}
+
+            let output = '';
+            let segmentStart = 0;
+            while (segmentStart < rawText.length) {{
+                const styleCode = styleMap[segmentStart];
+                let segmentEnd = segmentStart + 1;
+                while (segmentEnd < rawText.length && styleMap[segmentEnd] === styleCode) {{
+                    segmentEnd += 1;
+                }}
+
+                const segmentText = escapeHtml(rawText.slice(segmentStart, segmentEnd));
+                if (styleCode === 2) {{
+                    output += '<span class="exact-sld-text">' + segmentText + '</span>';
+                }} else if (styleCode === 1) {{
+                    output += '<span class="attention-text">' + segmentText + '</span>';
+                }} else {{
+                    output += segmentText;
+                }}
+
+                segmentStart = segmentEnd;
+            }}
+
+            return output;
+        }}
+
+        function containsSldMatch(item, matchSld) {{
+            const normalizedMatch = normalizeDomainKey(matchSld);
+            if (!normalizedMatch) {{
+                return false;
+            }}
+
+            const normalizedItem = normalizeDomainKey(item);
+            if (!normalizedItem) {{
+                return false;
+            }}
+
+            return normalizedItem.includes(normalizedMatch);
+        }}
+
+        function getHeaderHighlightLevel(items, matchSld, permutationTerms) {{
+            const safeItems = Array.isArray(items) ? items : [];
+            const hasExactSldMatch = safeItems.some(item => containsSldMatch(item, matchSld));
+            if (hasExactSldMatch) {{
+                return 'alert';
+            }}
+
+            const hasPermutationMatch = safeItems.some(item => containsPermutationMatch(item, permutationTerms));
+            if (hasPermutationMatch) {{
+                return 'warning';
+            }}
+
+            return 'none';
+        }}
+
+        function formatSectionHeader(label, count, alertIfPositive = false) {{
+            const safeLabel = escapeHtml(label);
+            const safeCount = escapeHtml(String(count));
+            const text = safeLabel + ' - ' + safeCount;
+
+            if (alertIfPositive && count > 0) {{
+                return '<span class="section-header-alert"><strong>' + text + '</strong></span>';
+            }}
+
+            return text;
+        }}
+
+        function renderNumberedList(items, emphasize = false, matchSld = '', permutationTerms = []) {{
+            if (!Array.isArray(items) || items.length === 0) {{
+                return '<ul><li>Empty!</li></ul>';
+            }}
+
+            const rows = items
+                .map(item => {{
+                    const hasExactMatch = containsSldMatch(item, matchSld);
+                    const hasPermutationMatch = containsPermutationMatch(item, permutationTerms);
+                    const highlightItem = emphasize && (hasExactMatch || hasPermutationMatch);
+                    const rowExactTerms = hasExactMatch ? [matchSld] : [];
+                    return '<li>' + (highlightItem ? highlightDomainSubstrings(item, rowExactTerms, permutationTerms) : escapeHtml(item)) + '</li>';
+                }})
+                .join('');
+            return '<ol>' + rows + '</ol>';
+        }}
+
+        function dedupeByPriority(section) {{
+            const safeSection = section || {{}};
+            const seen = new Set();
+            const filterBySeen = (items) => (Array.isArray(items) ? items : []).filter(item => {{
+                const key = normalizeDomainKey(item);
+                if (!key || seen.has(key)) {{
+                    return false;
+                }}
+                seen.add(key);
+                return true;
+            }});
+
+            return {{
+                daily: filterBySeen(safeSection.daily),
+                weekly: filterBySeen(safeSection.weekly),
+                monthly: filterBySeen(safeSection.monthly),
+            }};
+        }}
+
+        function getEmptySections() {{
+            return {{
+                suspect: {{
+                    openSourceIntelligence: [],
+                    domainsMonitorSubscription: []
+                }},
+                newRegistrations: {{
+                    daily: [],
+                    weekly: [],
+                    monthly: []
+                }},
+                expiredRegistrations: {{
+                    daily: [],
+                    weekly: [],
+                    monthly: []
+                }}
+            }};
+        }}
+
+        function renderCollapsibleList(label, items, options = {{}}) {{
+            const safeItems = Array.isArray(items) ? items : [];
+            const count = safeItems.length;
+            const emphasizeRows = Boolean(options.emphasizeRows);
+            const alertIfPositive = Boolean(options.alertIfPositive);
+            const matchSld = extractSld(options.matchSld);
+            const permutationTerms = Array.isArray(options.permutationTerms) ? options.permutationTerms : [];
+            const headerHighlightLevel = getHeaderHighlightLevel(safeItems, matchSld, permutationTerms);
+            const shouldAlertHeader = alertIfPositive && count > 0 && headerHighlightLevel === 'alert';
+            const shouldWarnHeader = alertIfPositive && count > 0 && headerHighlightLevel === 'warning';
+            const baseHeader = formatSectionHeader(label, count, shouldAlertHeader);
+            const styledHeader = shouldWarnHeader
+                ? '<span class="section-header-warning"><strong>' + baseHeader + '</strong></span>'
+                : baseHeader;
+
+            return '<details class="section-toggle">' +
+                '<summary>' + styledHeader + '</summary>' +
+                renderNumberedList(safeItems, emphasizeRows, matchSld, permutationTerms) +
+                '</details>';
+        }}
+
+        async function getDomainPermutationTerms(domain) {{
+            let permutations = domainPermutationsCache.get(domain);
+            if (!permutations) {{
+                permutations = await fetchDomainPermutations(domain);
+                domainPermutationsCache.set(domain, permutations);
+            }}
+
+            return Array.isArray(permutations) ? permutations : [];
+        }}
+
+        function renderDomainView(domain, domainDetails) {{
+            const safeDomain = escapeHtml(domain);
+            const domainLiteral = JSON.stringify(String(domain || '')).replace(/"/g, '&quot;');
+            const selectedSld = extractSld(domain);
+            const permutationTerms = Array.isArray(domainDetails?.permutationTerms)
+                ? domainDetails.permutationTerms
+                : [];
+            const rawSections = domainDetails?.sections || getEmptySections();
+            const safeSections = {{
+                suspect: {{
+                    openSourceIntelligence: Array.isArray(rawSections.suspect?.openSourceIntelligence)
+                        ? rawSections.suspect.openSourceIntelligence
+                        : [],
+                    domainsMonitorSubscription: Array.isArray(rawSections.suspect?.domainsMonitorSubscription)
+                        ? rawSections.suspect.domainsMonitorSubscription
+                        : [],
+                }},
+                newRegistrations: dedupeByPriority(rawSections.newRegistrations),
+                expiredRegistrations: dedupeByPriority(rawSections.expiredRegistrations),
+            }};
+            const safePermutations = Number.isFinite(domainDetails?.permutations)
+                ? domainDetails.permutations
+                : 0;
+            const safePossibilities = Number.isFinite(domainDetails?.possibilities)
+                ? domainDetails.possibilities
+                : 0;
+
+            domainDetailsCache.set(domain, {{
+                sections: safeSections,
+                permutations: safePermutations,
+                possibilities: safePossibilities
+            }});
+
+            document.querySelector('main').innerHTML =
+                '<div class="card-actions">' +
+                '<button class="help-button" type="button" title="Lunker Help" onclick="toggleHelp()">?</button>' +
+                '<button class="refresh-button" type="button" title="Refresh Data" onclick="refreshCurrentView(event)">↺</button>' +
+                '<button class="logoff-button" type="button" title="Cognito Log Off" onclick="logOff()">X</button>' +
+                '</div>' +
+                '<img src="https://cdn.lukach.io/lunker.png" alt="Lunker Logo">' +
+                '<div style="text-align:center; margin: 8px 0 12px; line-height: 1.4;">' +
+                '<p style="margin:0;"><strong>Domain:</strong> ' + safeDomain + '</p>' +
+                '<p style="margin:4px 0 0;"><strong>Permutations:</strong> <a class="inline-link" href="#" onclick="showPermutations(' + domainLiteral + '); return false;">' + String(safePermutations) + '</a></p>' +
+                '<p style="margin:4px 0 0;"><strong>Possibilities:</strong> <a class="inline-link" href="#" onclick="showPossibilities(' + domainLiteral + '); return false;">' + String(safePossibilities) + '</a></p>' +
+                '</div>' +
+                '<div style="text-align:center; margin: 0 0 12px;">' +
+                '<a class="btn-primary" href="#" onclick="goHome(); return false;">Back</a>' +
+                '</div>' +
+                '<div class="domain-sections">' +
+                '<h3>Suspect Domains</h3>' +
+                renderCollapsibleList('Open Source Intelligence', safeSections.suspect?.openSourceIntelligence || [], {{ emphasizeRows: true, alertIfPositive: true, matchSld: selectedSld, permutationTerms }}) +
+                renderCollapsibleList('Domains Monitor Subscription', safeSections.suspect?.domainsMonitorSubscription || [], {{ emphasizeRows: true, alertIfPositive: true, matchSld: selectedSld, permutationTerms }}) +
+                '<h3>New Domains</h3>' +
+                renderCollapsibleList('Daily', safeSections.newRegistrations?.daily || [], {{ emphasizeRows: true, alertIfPositive: true, matchSld: selectedSld, permutationTerms }}) +
+                renderCollapsibleList('Weekly', safeSections.newRegistrations?.weekly || [], {{ emphasizeRows: true, alertIfPositive: true, matchSld: selectedSld, permutationTerms }}) +
+                renderCollapsibleList('Monthly', safeSections.newRegistrations?.monthly || [], {{ emphasizeRows: true, alertIfPositive: true, matchSld: selectedSld, permutationTerms }}) +
+                '<h3>Expired Domains</h3>' +
+                renderCollapsibleList('Daily', safeSections.expiredRegistrations?.daily || [], {{ emphasizeRows: true, alertIfPositive: true, matchSld: selectedSld, permutationTerms }}) +
+                renderCollapsibleList('Weekly', safeSections.expiredRegistrations?.weekly || [], {{ emphasizeRows: true, alertIfPositive: true, matchSld: selectedSld, permutationTerms }}) +
+                renderCollapsibleList('Monthly', safeSections.expiredRegistrations?.monthly || [], {{ emphasizeRows: true, alertIfPositive: true, matchSld: selectedSld, permutationTerms }}) +
+                '</div>';
+        }}
+
+        async function showDomain(domain) {{
+            activeView = {{
+                name: 'domain',
+                domain,
+            }};
+            const [domainDetails, permutationTerms] = await Promise.all([
+                domainDetailsCache.get(domain) || fetchDomainSections(domain),
+                getDomainPermutationTerms(domain),
+            ]);
+            renderDomainView(domain, {{
+                ...domainDetails,
+                permutationTerms,
+            }});
+        }}
+
+        function renderPermutationsView(domain, permutations) {{
+            const safeDomain = escapeHtml(domain);
+            const domainLiteral = JSON.stringify(String(domain || '')).replace(/"/g, '&quot;');
+            const selectedSld = extractSld(domain);
+
+            document.querySelector('main').innerHTML =
+                '<div class="card-actions">' +
+                '<button class="help-button" type="button" title="Lunker Help" onclick="toggleHelp()">?</button>' +
+                '<button class="refresh-button" type="button" title="Refresh Data" onclick="refreshCurrentView(event)">↺</button>' +
+                '<button class="logoff-button" type="button" title="Cognito Log Off" onclick="logOff()">X</button>' +
+                '</div>' +
+                '<img src="https://cdn.lukach.io/lunker.png" alt="Lunker Logo">' +
+                '<div style="text-align:center; margin: 8px 0 12px; line-height: 1.4;">' +
+                '<p style="margin:0;"><strong>Domain:</strong> ' + safeDomain + '</p>' +
+                '<p style="margin:4px 0 0;"><strong>Permutations:</strong> ' + String(Array.isArray(permutations) ? permutations.length : 0) + '</p>' +
+                '</div>' +
+                '<div style="text-align:center; margin: 0 0 12px;">' +
+                '<a class="btn-primary" href="#" onclick="showDomain(' + domainLiteral + '); return false;">Back</a>' +
+                '</div>' +
+                '<div class="domain-sections">' +
+                '<h3>Permutations</h3>' +
+                renderNumberedList(permutations || [], true, selectedSld) +
+                '</div>';
+        }}
+
+        async function showPermutations(domain) {{
+            activeView = {{
+                name: 'permutations',
+                domain,
+            }};
+            let permutations = domainPermutationsCache.get(domain);
+            if (!permutations) {{
+                permutations = await fetchDomainPermutations(domain);
+                domainPermutationsCache.set(domain, permutations);
+            }}
+
+            renderPermutationsView(domain, permutations);
+        }}
+
+        function renderPossibilitiesView(domain, possibilities, permutationTerms = []) {{
+            const safeDomain = escapeHtml(domain);
+            const domainLiteral = JSON.stringify(String(domain || '')).replace(/"/g, '&quot;');
+            const selectedSld = extractSld(domain);
+
+            document.querySelector('main').innerHTML =
+                '<div class="card-actions">' +
+                '<button class="help-button" type="button" title="Lunker Help" onclick="toggleHelp()">?</button>' +
+                '<button class="refresh-button" type="button" title="Refresh Data" onclick="refreshCurrentView(event)">↺</button>' +
+                '<button class="logoff-button" type="button" title="Cognito Log Off" onclick="logOff()">X</button>' +
+                '</div>' +
+                '<img src="https://cdn.lukach.io/lunker.png" alt="Lunker Logo">' +
+                '<div style="text-align:center; margin: 8px 0 12px; line-height: 1.4;">' +
+                '<p style="margin:0;"><strong>Domain:</strong> ' + safeDomain + '</p>' +
+                '<p style="margin:4px 0 0;"><strong>Possibilities:</strong> ' + String(Array.isArray(possibilities) ? possibilities.length : 0) + '</p>' +
+                '</div>' +
+                '<div style="text-align:center; margin: 0 0 12px;">' +
+                '<a class="btn-primary" href="#" onclick="showDomain(' + domainLiteral + '); return false;">Back</a>' +
+                '</div>' +
+                '<div class="domain-sections">' +
+                '<h3>Possibilities</h3>' +
+                renderNumberedList(possibilities || [], true, selectedSld, permutationTerms) +
+                '</div>';
+        }}
+
+        async function showPossibilities(domain) {{
+            activeView = {{
+                name: 'possibilities',
+                domain,
+            }};
+            let possibilities = domainPossibilitiesCache.get(domain);
+            if (!possibilities) {{
+                possibilities = await fetchDomainPossibilities(domain);
+                domainPossibilitiesCache.set(domain, possibilities);
+            }}
+
+            const permutationTerms = await getDomainPermutationTerms(domain);
+
+            renderPossibilitiesView(domain, possibilities, permutationTerms);
+        }}
+
+        window.addEventListener('click', function(event) {{
+            const modal = document.getElementById('lunker-help');
+            if (event.target === modal) {{
+                closeHelp();
+            }}
+        }});
     </script>
 </body>
 </html>'''
@@ -1175,7 +2416,8 @@ def _render_result(message, success=True, authorization_header='', operation='su
 
     message_color = '#166534' if success else '#b42318'
     auth_header_json = json.dumps(authorization_header)
-    refresh_button = '' if success else '            <button class="refresh-button" type="button" title="Refresh Data" onclick="refreshCurrentView(event)">R</button>\n'
+    api_endpoint_json = json.dumps(_resolve_home_api_endpoint(API_ENDPOINT))
+    refresh_button = '' if success else '            <button class="refresh-button" type="button" title="Refresh Data" onclick="refreshCurrentView(event)">↺</button>\n'
 
     return f'''<!DOCTYPE html>
 <html lang="en">
@@ -1183,11 +2425,137 @@ def _render_result(message, success=True, authorization_header='', operation='su
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>Gone Fishing!</title>
+    <style>
+        body {{
+            font-family: sans-serif;
+            margin: 0;
+            background: #f4f7fb;
+            color: #10233c;
+        }}
+
+        main {{
+            position: relative;
+            max-width: 540px;
+            margin: 48px auto;
+            padding: 32px;
+            background: #ffffff;
+            border-radius: 16px;
+            box-shadow: 0 18px 40px rgba(16, 35, 60, 0.12);
+            text-align: center;
+        }}
+
+        img {{
+            display: block;
+            margin: 0 auto 16px;
+            max-width: 220px;
+        }}
+
+        .toolbar {{
+            position: absolute;
+            top: 16px;
+            right: 16px;
+            display: flex;
+            gap: 8px;
+        }}
+
+        .help-button,
+        .logoff-button,
+        .refresh-button {{
+            width: 34px;
+            height: 34px;
+            border: 1px solid #cbd5e1;
+            border-radius: 50%;
+            background: #ffffff;
+            color: #10233c;
+            font-weight: 700;
+            line-height: 1;
+            cursor: pointer;
+        }}
+
+        body.modal-open {{
+            overflow: hidden;
+        }}
+
+        .help-modal-overlay {{
+            position: fixed;
+            inset: 0;
+            display: none;
+            align-items: center;
+            justify-content: center;
+            background: rgba(16, 35, 60, 0.45);
+            padding: 16px;
+            z-index: 1000;
+        }}
+
+        .help-modal-overlay.open {{
+            display: flex;
+        }}
+
+        .help-modal {{
+            width: min(420px, 100%);
+            padding: 18px 18px 14px;
+            border: 1px solid #dbe4ee;
+            border-radius: 14px;
+            background: #ffffff;
+            box-shadow: 0 18px 36px rgba(16, 35, 60, 0.2);
+            text-align: left;
+            max-height: 80vh;
+            overflow-y: auto;
+        }}
+
+        .help-close {{
+            display: inline-block;
+            margin-top: 12px;
+            border: 0;
+            border-radius: 999px;
+            background: #0e7490;
+            color: #ffffff;
+            font-size: 1rem;
+            padding: 12px 28px;
+            cursor: pointer;
+        }}
+
+        #refresh-error-banner {{
+            margin: 12px auto 0;
+            max-width: 540px;
+            padding: 10px 12px;
+            border: 1px solid #f5c2c7;
+            border-radius: 10px;
+            background: #fff5f5;
+            color: #b42318;
+            font-size: 0.92rem;
+        }}
+
+        a {{
+            display: inline-block;
+            margin-top: 24px;
+            border: 0;
+            border-radius: 999px;
+            background: #0e7490;
+            color: #ffffff;
+            cursor: pointer;
+            font-size: 1rem;
+            padding: 12px 28px;
+            text-decoration: none;
+        }}
+    </style>
 </head>
 <body>
+    <section id="lunker-help" class="help-modal-overlay" aria-hidden="true" aria-live="polite">
+        <div class="help-modal" role="dialog" aria-modal="true" aria-label="Lunker Help">
+            <h2 style="text-align:center">Lunker Help</h2>
+            <p style="margin:0; color:#486581; font-size:0.92rem; text-align:left; line-height:1.5;">
+                Use Add/Remove to manage watchlist domains, then use Back to return to the Home view.
+            </p>
+            <div style="text-align:center">
+                <button class="help-close" type="button" onclick="closeHelp()">Close</button>
+            </div>
+        </div>
+    </section>
     <main>
+        <img src="https://cdn.lukach.io/lunker.png" alt="Lunker Logo">
         <div class="toolbar">
-            <button class="help-button" type="button" title="OSINT Help" onclick="toggleHelp()">?</button>
+            <button class="help-button" type="button" title="Lunker Help" onclick="toggleHelp()">?</button>
 {refresh_button}            <button class="logoff-button" type="button" title="Cognito Log Off" onclick="logOff()">X</button>
         </div>
         <h1>{heading}</h1>
@@ -1213,7 +2581,7 @@ def _render_result(message, success=True, authorization_header='', operation='su
         async function goHome() {{
             try {{
                 const authHeader = {auth_header_json} || '';
-                const response = await fetch('{API_ENDPOINT}', {{
+                const response = await fetch({api_endpoint_json}, {{
                     method: 'GET',
                     credentials: 'include',
                     cache: 'no-store',
@@ -1241,8 +2609,36 @@ def _render_result(message, success=True, authorization_header='', operation='su
             goHome();
         }}
 
-        function toggleHelp() {{}}
-        function logOff() {{}}
+        function toggleHelp() {{
+            const modal = document.getElementById('lunker-help');
+            if (!modal) {{
+                return;
+            }}
+
+            modal.classList.toggle('open');
+            document.body.classList.toggle('modal-open', modal.classList.contains('open'));
+        }}
+
+        function closeHelp() {{
+            const modal = document.getElementById('lunker-help');
+            if (!modal) {{
+                return;
+            }}
+
+            modal.classList.remove('open');
+            document.body.classList.remove('modal-open');
+        }}
+
+        function logOff() {{
+            window.location.href = {json.dumps(LOGOUT_ENDPOINT)};
+        }}
+
+        window.addEventListener('click', function(event) {{
+            const modal = document.getElementById('lunker-help');
+            if (event.target === modal) {{
+                closeHelp();
+            }}
+        }});
     </script>
 </body>
 </html>'''
@@ -1310,6 +2706,25 @@ def _handle_request(event, _context):
             return {
                 'statusCode': 200,
                 'body': json.dumps({'possibilities': possibilities}),
+                'headers': {
+                    'Content-Type': 'application/json; charset=utf-8'
+                }
+            }
+
+        if normalized_action == 'getmatchedslds':
+            requested_domains = payload.get('domains', [])
+            if not isinstance(requested_domains, list):
+                requested_domains = []
+
+            try:
+                matched_slds = sorted(_get_matched_slds(requested_domains))
+            except (BotoCoreError, ClientError, KeyError, TypeError, ValueError) as exc:
+                print(f'GetMatchedSlds failed: {exc}')
+                matched_slds = []
+
+            return {
+                'statusCode': 200,
+                'body': json.dumps({'matchedSlds': matched_slds}),
                 'headers': {
                     'Content-Type': 'application/json; charset=utf-8'
                 }

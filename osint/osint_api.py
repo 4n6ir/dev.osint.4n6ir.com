@@ -9,7 +9,8 @@ from aws_cdk import (
     aws_lambda as _lambda,
     aws_logs as _logs,
     aws_route53 as _route53,
-    aws_route53_targets as _r53targets
+    aws_route53_targets as _r53targets,
+    aws_ssm as _ssm
 )
 
 from constructs import Construct
@@ -28,6 +29,16 @@ class OsintApi(Stack):
         super().__init__(scope, construct_id, **kwargs)
 
         hostedzone = dns_stack.hostzone
+
+        layer = _ssm.StringParameter.from_string_parameter_attributes(
+            self, 'layer',
+            parameter_name = Config.REQUESTS_LAYER_PARAM
+        )
+
+        requests = _lambda.LayerVersion.from_layer_version_arn(
+            self, 'requests',
+            layer_version_arn = layer.string_value
+        )
 
     ### ACM CERTIFICATE (us-east-2) ###
 
@@ -49,7 +60,10 @@ class OsintApi(Stack):
                 USER_INFO_ENDPOINT = f"https://{Config.SUBDOMAIN}/oauth2/userInfo"
             ),
             timeout = Duration.seconds(30),
-            memory_size = 256
+            memory_size = 256,
+            layers = [
+                requests
+            ]
         )
 
         self.authorizerlogs = _logs.LogGroup(

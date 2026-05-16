@@ -16,6 +16,15 @@ class OsintHome(Stack):
     def __init__(self, scope: Construct, construct_id: str, **kwargs) -> None:
         super().__init__(scope, construct_id, **kwargs)
 
+        account = Stack.of(self).account
+        region = Stack.of(self).region
+
+        table_arns = [
+            f'arn:aws:dynamodb:{region}:{account}:table/tld',
+            f'arn:aws:dynamodb:{region}:{account}:table/users',
+            f'arn:aws:dynamodb:{region}:{account}:table/watchlist',
+        ]
+
         # Requests layer
         layer = _ssm.StringParameter.from_string_parameter_attributes(
             self, 'layer',
@@ -41,6 +50,18 @@ class OsintHome(Stack):
             )
         )
 
+        role.add_to_policy(
+            _iam.PolicyStatement(
+                actions = [
+                    'dynamodb:GetItem',
+                    'dynamodb:PutItem',
+                    'dynamodb:DeleteItem',
+                    'dynamodb:Query'
+                ],
+                resources = table_arns
+            )
+        )
+
         # Home Lambda Function
         home = _lambda.Function(
             self, 'home',
@@ -49,7 +70,7 @@ class OsintHome(Stack):
             code = _lambda.Code.from_asset('home'),
             handler = 'home.handler',
             environment = dict(
-                API_ENDPOINT = f"https://{Config.API_DOMAIN}",
+                API_ENDPOINT = f"https://{Config.API_DOMAIN}/home",
                 LOGOUT_ENDPOINT = f"https://{Config.SUBDOMAIN}/logout",
                 USER_INFO_ENDPOINT = f"https://{Config.SUBDOMAIN}/oauth2/userInfo"
             ),

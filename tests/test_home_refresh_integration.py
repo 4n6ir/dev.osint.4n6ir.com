@@ -77,6 +77,14 @@ def test_back_then_refresh_stays_on_home_view(monkeypatch):
                     )
                     return
 
+                if action == 'GetDomainPermutations':
+                    route.fulfill(
+                        status=200,
+                        headers={'Content-Type': 'application/json'},
+                        body=json.dumps({'permutations': ['example1.com', 'example2.com']}),
+                    )
+                    return
+
                 route.fulfill(status=500, body='unexpected POST action')
                 return
 

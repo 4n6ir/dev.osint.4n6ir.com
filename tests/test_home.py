@@ -234,12 +234,12 @@ class RenderFormTests(unittest.TestCase):
 
     def test_render_form_includes_refresh_button(self):
         html = home.render_form('token', {'email': 'user@example.com', 'region': 'us-east-1'}, ['example.com'], {'example'})
-        self.assertIn('<button class="refresh-button" type="button" title="Refresh Data" onclick="refreshCurrentView(event)">R</button>', html)
+        self.assertIn('<button class="refresh-button" type="button" title="Refresh Data" onclick="refreshCurrentView(event)">↺</button>', html)
 
     def test_render_form_toolbar_button_order_help_refresh_logoff(self):
         html = home.render_form('token', {'email': 'user@example.com', 'region': 'us-east-1'}, ['example.com'], {'example'})
-        help_index = html.index('<button class="help-button" type="button" title="OSINT Help" onclick="toggleHelp()">?</button>')
-        refresh_index = html.index('<button class="refresh-button" type="button" title="Refresh Data" onclick="refreshCurrentView(event)">R</button>')
+        help_index = html.index('<button class="help-button" type="button" title="Lunker Help" onclick="toggleHelp()">?</button>')
+        refresh_index = html.index('<button class="refresh-button" type="button" title="Refresh Data" onclick="refreshCurrentView(event)">↺</button>')
         logoff_index = html.index('<button class="logoff-button" type="button" title="Cognito Log Off" onclick="logOff()">X</button>')
         self.assertTrue(help_index < refresh_index < logoff_index)
 
@@ -274,6 +274,22 @@ class RenderFormTests(unittest.TestCase):
         self.assertIn('if (domainSectionsAbortController !== requestController) {', html)
         self.assertIn('if (domainPermutationsAbortController !== requestController) {', html)
 
+    def test_render_form_includes_webui_styles_and_logo(self):
+        html = home.render_form('token', {'email': 'user@example.com', 'region': 'us-east-1'}, ['example.com'], {'example'})
+        self.assertIn('<style>', html)
+        self.assertIn('background: #f4f7fb;', html)
+        self.assertIn('Lunker Logo', html)
+
+    def test_render_form_normalizes_api_endpoint_to_home_path(self):
+        with patch.object(home, 'API_ENDPOINT', 'https://api.test'):
+            html = home.render_form('token', {'email': 'user@example.com', 'region': 'us-east-1'}, ['example.com'], {'example'})
+        self.assertIn('fetch("https://api.test/home"', html)
+
+    def test_render_form_uses_configured_api_endpoint_path(self):
+        with patch.object(home, 'API_ENDPOINT', 'https://api.test/home'):
+            html = home.render_form('token', {'email': 'user@example.com', 'region': 'us-east-1'}, ['example.com'], {'example'})
+        self.assertIn('fetch("https://api.test/home"', html)
+
 
 class RenderResultTests(unittest.TestCase):
     def test_render_result_success_submission(self):
@@ -290,7 +306,7 @@ class RenderResultTests(unittest.TestCase):
 
     def test_render_result_failure_includes_refresh_button(self):
         html = home.render_result('Invalid domain', success=False, authorization_header='token')
-        self.assertIn('<button class="refresh-button" type="button" title="Refresh Data" onclick="refreshCurrentView(event)">R</button>', html)
+        self.assertIn('<button class="refresh-button" type="button" title="Refresh Data" onclick="refreshCurrentView(event)">↺</button>', html)
 
     def test_render_result_refresh_stays_on_failure_result_view(self):
         html = home.render_result('Invalid domain', success=False, authorization_header='token')
@@ -299,6 +315,17 @@ class RenderResultTests(unittest.TestCase):
         self.assertIn('event.stopPropagation();', html)
         self.assertIn('goHome();', html)
         self.assertNotIn('window.location.reload();', html)
+
+    def test_render_result_includes_webui_styles_and_logo(self):
+        html = home.render_result('Invalid domain', success=False, authorization_header='token')
+        self.assertIn('<style>', html)
+        self.assertIn('background: #f4f7fb;', html)
+        self.assertIn('Lunker Logo', html)
+
+    def test_render_result_normalizes_api_endpoint_to_home_path(self):
+        with patch.object(home, 'API_ENDPOINT', 'https://api.test'):
+            html = home.render_result('Invalid domain', success=False, authorization_header='token')
+        self.assertIn('fetch("https://api.test/home"', html)
 
 
 class CreateHandlerTests(unittest.TestCase):
