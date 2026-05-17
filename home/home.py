@@ -440,6 +440,12 @@ def _stringify_user_extra_field_value(value):
     return str(value)
 
 
+def _json_safe_value(value):
+    if isinstance(value, Decimal):
+        return int(value) if value == value.to_integral_value() else float(value)
+    raise TypeError(f'Object of type {value.__class__.__name__} is not JSON serializable')
+
+
 def _format_user_extra_field_label(key):
     normalized_key = str(key or '').strip().lower()
     if not normalized_key:
@@ -533,6 +539,19 @@ def _put_domains_monitor_subscription(table, account):
             'ttl': account.get('ttl', 0),
         }
     )
+
+
+def _get_domains_monitor_subscription(table, email):
+    if not email or email == 'unknown':
+        return {}
+
+    try:
+        response = table.get_item(Key={'pk': 'OSINT#', 'sk': f'OSINT#DM#{email}#'})
+    except (AttributeError, BotoCoreError, ClientError, KeyError, TypeError, ValueError):
+        return {}
+
+    item = response.get('Item')
+    return item if isinstance(item, dict) else {}
 
 
 def _homoglyph_permutations(sld):
@@ -1362,12 +1381,13 @@ def _get_matched_slds(domains):
     return matched_slds
 
 
-def _render_form(authorization_header, identity, domains=None, matched_slds=None, user_extra_fields=None):
+def _render_form(authorization_header, identity, domains=None, matched_slds=None, user_extra_fields=None, domains_monitor_subscription=None):
     auth_header_json = json.dumps(authorization_header)
     api_endpoint_json = json.dumps(_resolve_home_api_endpoint(API_ENDPOINT))
     logout_endpoint_json = json.dumps(_resolve_logout_endpoint(LOGOUT_ENDPOINT))
     safe_email = html.escape(identity.get('email', 'unknown'))
     user_extra_fields = dict(user_extra_fields or {})
+    domains_monitor_subscription_json = json.dumps(domains_monitor_subscription or {}, default=_json_safe_value)
     configuration_row = '<br><strong>Configuration:</strong> <a class="inline-link" href="#" onclick="showSettings(); return false;">Settings</a>'
 
     ordered_user_fields = []
@@ -2616,6 +2636,8 @@ def _render_form(authorization_header, identity, domains=None, matched_slds=None
         }}
 
         function renderSettingsView(message = '', success = null, account = null) {{
+            const initialDomainsMonitorSubscription = {domains_monitor_subscription_json};
+            account = account || initialDomainsMonitorSubscription;
             const hasMessage = String(message || '').trim().length > 0;
             const safeMessage = escapeHtml(message || '');
             const messageColor = success === true ? '#166534' : '#b42318';
@@ -2634,7 +2656,7 @@ def _render_form(authorization_header, identity, domains=None, matched_slds=None
                 '<img src="https://cdn.lukach.io/lunker.png" alt="Lunker Logo">' +
                 '<h1>Configuration</h1>' +
                 '<div style="text-align:left; margin: 0 0 16px; padding: 16px; border: 1px solid #e4e7ec; border-radius: 16px; background: #fff;">' +
-                '<p style="margin:0 0 6px;"><strong>Domains Monitor Subscription</strong></p>' +
+                '<p style="margin:0 0 6px;"><strong>Domains Monitor Subscription</strong>' + (account && account.email ? ' <span style="color:#166534;">✓ ACTIVE</span>' : '') + '</p>' +
                 '<p style="margin:0 0 14px; color:#475467;">Verify your API token to save the subscription record.</p>' +
                 '<label for="domains-monitor-token">API Token</label>' +
                 '<input id="domains-monitor-token" type="text" autocomplete="off" spellcheck="false">' +
@@ -2995,10 +3017,12 @@ def _handle_request(event, _context):
         email = identity.get('email', 'unknown')
         watchlist_table = _get_env_table('WATCHLIST_TABLE', 'watchlist')
         users_table = _get_env_table('USERS_TABLE', 'users')
+        subscription_table = _get_env_table('SUBSCRIPTION_TABLE', 'subscription')
 
         domains = _list_watchlist_domains(watchlist_table, email)
         matched_slds = _get_matched_slds(domains)
         user_extra_fields = _get_user_extra_fields(users_table, email)
+        domains_monitor_subscription = _get_domains_monitor_subscription(subscription_table, email)
 
         html_body = _render_form(
             authorization_header,
@@ -3006,6 +3030,7 @@ def _handle_request(event, _context):
             domains,
             matched_slds,
             user_extra_fields,
+            domains_monitor_subscription,
         )
         return _html_response(html_body)
 
@@ -3080,6 +3105,7 @@ def _handle_request(event, _context):
                     'ok': True,
                     'message': 'Token verified and subscription saved.',
                     'email': account.get('email', ''),
+                    'subscription': account.get('subscription', 'Domains Monitor'),
                     'status': account.get('status', ''),
                     'license': account.get('license', ''),
                     'ttl': account.get('ttl', 0),

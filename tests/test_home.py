@@ -49,6 +49,92 @@ class HomeHandlerTests(unittest.TestCase):
         self.assertIn('example.com', response['body'])
         fetch_identity.assert_called_once_with('test-token')
 
+    def test_get_request_renders_active_domains_monitor_subscription(self):
+        event = {
+            'requestContext': {
+                'http': {
+                    'method': 'GET'
+                }
+            },
+            'headers': {
+                'Authorization': 'test-token'
+            },
+        }
+
+        class WatchlistTable:
+            def query(self, **_kwargs):
+                return {'Items': [{'domain': 'example.com'}]}
+
+        class UsersTable:
+            def query(self, **_kwargs):
+                return {'Items': []}
+
+        class SubscriptionTable:
+            def get_item(self, **_kwargs):
+                return {
+                    'Item': {
+                        'pk': 'OSINT#',
+                        'sk': 'OSINT#DM#user@example.com#',
+                        'email': 'user@example.com',
+                        'subscription': 'Domains Monitor',
+                        'status': 'paid',
+                        'license': 'Pro',
+                        'ttl': 1803135900,
+                    }
+                }
+
+        with patch.object(home, '_fetch_user_identity', return_value={'email': 'user@example.com', 'region': 'use1'}), \
+                patch.object(home, '_get_env_table', side_effect=[WatchlistTable(), UsersTable(), SubscriptionTable()]), \
+                patch.object(home, '_get_matched_slds', return_value={'example'}):
+            response = home.handle_request(event, None)
+
+        self.assertEqual(response['statusCode'], 200)
+        self.assertIn('Domains Monitor Subscription', response['body'])
+        self.assertIn('✓ ACTIVE', response['body'])
+
+    def test_get_request_renders_active_domains_monitor_subscription_with_decimal_ttl(self):
+        event = {
+            'requestContext': {
+                'http': {
+                    'method': 'GET'
+                }
+            },
+            'headers': {
+                'Authorization': 'test-token'
+            },
+        }
+
+        class WatchlistTable:
+            def query(self, **_kwargs):
+                return {'Items': [{'domain': 'example.com'}]}
+
+        class UsersTable:
+            def query(self, **_kwargs):
+                return {'Items': []}
+
+        class SubscriptionTable:
+            def get_item(self, **_kwargs):
+                return {
+                    'Item': {
+                        'pk': 'OSINT#',
+                        'sk': 'OSINT#DM#user@example.com#',
+                        'email': 'user@example.com',
+                        'subscription': 'Domains Monitor',
+                        'status': 'paid',
+                        'license': 'Pro',
+                        'ttl': Decimal('1803135900'),
+                    }
+                }
+
+        with patch.object(home, '_fetch_user_identity', return_value={'email': 'user@example.com', 'region': 'use1'}), \
+                patch.object(home, '_get_env_table', side_effect=[WatchlistTable(), UsersTable(), SubscriptionTable()]), \
+                patch.object(home, '_get_matched_slds', return_value={'example'}):
+            response = home.handle_request(event, None)
+
+        self.assertEqual(response['statusCode'], 200)
+        self.assertIn('✓ ACTIVE', response['body'])
+        self.assertIn('Domains Monitor', response['body'])
+
     def test_post_get_domain_sections_success(self):
         event = {
             'requestContext': {'http': {'method': 'POST'}},
