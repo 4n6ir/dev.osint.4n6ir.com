@@ -21,6 +21,7 @@ class HomeHandlerTests(unittest.TestCase):
         os.environ['POSSIBILITIES_TABLE'] = 'domains'
         os.environ['TLD_TABLE'] = 'tld'
         os.environ['USERS_TABLE'] = 'users'
+        os.environ['SUBSCRIPTION_TABLE'] = 'subscription'
         home.IDENTITY_CACHE.clear()
         home.TABLE_CACHE.clear()
 
@@ -127,6 +128,77 @@ class HomeHandlerTests(unittest.TestCase):
         self.assertEqual(response['body'], '<html>delete-fail</html>')
         render_result.assert_called_once_with('example.com\n\nNothing to delete.', False, 'token', 'deletion')
 
+    def test_post_verify_domains_monitor_token_success(self):
+        event = {
+            'requestContext': {'http': {'method': 'POST'}},
+            'headers': {'Authorization': 'token'},
+            'body': json.dumps({'action': 'VerifyDomainsMonitorToken', 'apiToken': 'abc123'}),
+        }
+
+        account = {
+            'email': 'formyorders@mac.com',
+            'status': 'paid',
+            'license': 'Pro',
+            'ttl': 1803135900,
+        }
+
+        with patch.object(home, '_verify_domains_monitor_account', return_value=(account, '')), \
+                patch.object(home, '_get_env_table', return_value=object()) as get_table, \
+                patch.object(home, '_put_domains_monitor_subscription') as put_subscription:
+            response = home.handle_request(event, None)
+
+        payload = json.loads(response['body'])
+        self.assertEqual(response['statusCode'], 200)
+        self.assertTrue(payload['ok'])
+        self.assertEqual(payload['email'], 'formyorders@mac.com')
+        self.assertEqual(payload['status'], 'paid')
+        self.assertEqual(payload['license'], 'Pro')
+        self.assertEqual(payload['ttl'], 1803135900)
+        get_table.assert_called_once_with('SUBSCRIPTION_TABLE', 'subscription')
+        put_subscription.assert_called_once_with(get_table.return_value, account)
+
+    def test_put_domains_monitor_subscription_stores_email_and_subscription(self):
+        class Table:
+            def __init__(self):
+                self.items = []
+
+            def put_item(self, Item):
+                self.items.append(Item)
+
+        table = Table()
+        home._put_domains_monitor_subscription(  # pyright: ignore[reportPrivateUsage]
+            table,
+            {
+                'email': 'formyorders@mac.com',
+                'status': 'paid',
+                'license': 'Pro',
+                'ttl': 1803135900,
+            },
+        )
+
+        self.assertEqual(len(table.items), 1)
+        item = table.items[0]
+        self.assertEqual(item['email'], 'formyorders@mac.com')
+        self.assertEqual(item['subscription'], 'Domains Monitor')
+        self.assertEqual(item['status'], 'paid')
+        self.assertEqual(item['license'], 'Pro')
+        self.assertEqual(item['ttl'], 1803135900)
+
+    def test_post_verify_domains_monitor_token_validation_error(self):
+        event = {
+            'requestContext': {'http': {'method': 'POST'}},
+            'headers': {'Authorization': 'token'},
+            'body': json.dumps({'action': 'VerifyDomainsMonitorToken', 'apiToken': ''}),
+        }
+
+        with patch.object(home, '_verify_domains_monitor_account', return_value=({}, 'API token is required.')):
+            response = home.handle_request(event, None)
+
+        payload = json.loads(response['body'])
+        self.assertEqual(response['statusCode'], 400)
+        self.assertFalse(payload['ok'])
+        self.assertIn('required', payload['message'].lower())
+
 
 class WatchlistTests(unittest.TestCase):
     def test_list_watchlist_domains_uses_osint_key_pattern(self):
@@ -176,7 +248,7 @@ class WatchlistTests(unittest.TestCase):
         self.assertEqual(table.puts[0]['pk'], 'OSINT#')
         self.assertEqual(table.puts[0]['sk'], 'OSINT#user@example.com#')
         self.assertEqual(table.puts[0]['email'], 'user@example.com')
-        self.assertEqual(table.puts[0]['sponsor'], 'Basic User')
+        self.assertEqual(table.puts[0]['sponsor'], 'Basic')
         self.assertEqual(table.puts[0]['frequency'], 'Daily')
         self.assertEqual(table.puts[0]['monitors'], 1)
         self.assertEqual(table.puts[0]['threshold'], 100)
@@ -276,6 +348,36 @@ class RenderFormTests(unittest.TestCase):
         self.assertNotIn('<strong>Region:</strong>', html)
         self.assertIn('Empty!', html)
 
+    def test_render_form_includes_configuration_settings_between_email_and_sponsor(self):
+        html = home.render_form(
+            'token',
+            {'email': 'user@example.com', 'region': 'us-east-1'},
+            ['example.com'],
+            {'example'},
+            {'sponsor': 'Gold'},
+        )
+        email_row = '<strong>Email:</strong> user@example.com'
+        config_row = '<strong>Configuration:</strong> <a class="inline-link" href="#" onclick="showSettings(); return false;">Settings</a>'
+        sponsor_row = '<strong>Sponsor:</strong> Gold'
+
+        self.assertIn(config_row, html)
+        self.assertLess(html.index(email_row), html.index(config_row))
+        self.assertLess(html.index(config_row), html.index(sponsor_row))
+
+    def test_render_form_includes_cleaned_up_configuration_copy(self):
+        html = home.render_form(
+            'token',
+            {'email': 'user@example.com', 'region': 'us-east-1'},
+            ['example.com'],
+            {'example'},
+            {'sponsor': 'Gold'},
+        )
+
+        self.assertIn('Verify your API token to save the subscription record.', html)
+        self.assertIn('<h1>Configuration</h1>', html)
+        self.assertIn('<strong>Saved Subscription</strong><br>', html)
+        self.assertIn("<strong>Subscription:</strong> ' + safeAccountSubscription + '<br>", html)
+
     def test_render_form_with_matched_slds_highlights(self):
         html = home.render_form('token', {'email': 'user@example.com', 'region': 'us-east-1'}, ['example.com', 'test.com'], {'example'})
         self.assertIn('matched-domain', html)
@@ -366,7 +468,7 @@ class RenderFormTests(unittest.TestCase):
             {'email': 'user@example.com', 'region': 'us-east-1'},
             ['example.com'],
             {'example'},
-            {'sponsor': 'Basic User', 'frequency': 'Daily', 'monitors': '1', 'threshold': '100'},
+            {'sponsor': 'Basic', 'frequency': 'Daily', 'monitors': '1', 'threshold': '100'},
         )
 
         self.assertIn('<strong>Threshold:</strong> 100', html)

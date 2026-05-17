@@ -23,6 +23,7 @@ class OsintHome(Stack):
             f'arn:aws:dynamodb:{region}:{account}:table/tld',
             f'arn:aws:dynamodb:{region}:{account}:table/users',
             f'arn:aws:dynamodb:{region}:{account}:table/watchlist',
+            f'arn:aws:dynamodb:{region}:{account}:table/subscription',
         ]
 
         # Requests layer

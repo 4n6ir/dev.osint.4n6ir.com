@@ -13,8 +13,20 @@ from botocore.exceptions import BotoCoreError, ClientError
 
 try:
     import requests
+    from requests.exceptions import ConnectionError as RequestsConnectionError
+    from requests.exceptions import Timeout as RequestsTimeout
+    from requests.exceptions import TooManyRedirects as RequestsTooManyRedirects
 except ImportError:  # pragma: no cover
     requests = None
+
+    class RequestsConnectionError(Exception):
+        pass
+
+    class RequestsTimeout(Exception):
+        pass
+
+    class RequestsTooManyRedirects(Exception):
+        pass
 
 
 API_ENDPOINT = os.getenv('API_ENDPOINT', '')
@@ -446,6 +458,83 @@ def _format_user_extra_field_label(key):
     return ' '.join(token.capitalize() for token in humanized.split())
 
 
+def _normalize_domains_monitor_token(api_token):
+    if not isinstance(api_token, str):
+        return ''
+    return api_token.strip()
+
+
+def _build_domains_monitor_account_url(api_token):
+    return f'https://domains-monitor.com/api/v1/{api_token}/account/json/'
+
+
+def _verify_domains_monitor_account(api_token):
+    normalized_token = _normalize_domains_monitor_token(api_token)
+    if not normalized_token:
+        return {}, 'API token is required.'
+
+    if HTTP_SESSION is None:
+        return {}, 'Requests dependency is not available in this runtime.'
+
+    try:
+        response = HTTP_SESSION.get(_build_domains_monitor_account_url(normalized_token), timeout=30)
+    except (RequestsConnectionError, RequestsTimeout, RequestsTooManyRedirects) as exc:  # pragma: no cover - requests-specific runtime/network errors
+        return {}, f'Could not verify token: {exc}'
+
+    if response.status_code != 200:
+        return {}, f'Could not verify token (HTTP {response.status_code}).'
+
+    try:
+        payload = response.json()
+    except ValueError:
+        return {}, 'Could not verify token: response body was not valid JSON.'
+
+    account = payload.get('account') if isinstance(payload, dict) else None
+    if not isinstance(account, dict):
+        return {}, 'Could not verify token: account payload is missing.'
+
+    email = str(account.get('email') or '').strip().lower()
+    status = str(account.get('status') or '').strip()
+    license_name = str(account.get('license_name') or '').strip()
+    license_until = str(account.get('license_until') or '').strip()
+
+    if not email:
+        return {}, 'Could not verify token: account email is missing.'
+    if not status:
+        return {}, 'Could not verify token: account status is missing.'
+    if not license_name:
+        return {}, 'Could not verify token: license name is missing.'
+    if not license_until:
+        return {}, 'Could not verify token: license expiration is missing.'
+
+    try:
+        ttl = int(license_until)
+    except (TypeError, ValueError):
+        return {}, 'Could not verify token: license expiration must be numeric.'
+
+    return {
+        'email': email,
+        'status': status,
+        'license': license_name,
+        'ttl': ttl,
+    }, ''
+
+
+def _put_domains_monitor_subscription(table, account):
+    email = account.get('email', '')
+    table.put_item(
+        Item={
+            'pk': 'OSINT#',
+            'sk': f'OSINT#DM#{email}#',
+            'email': email,
+            'subscription': 'Domains Monitor',
+            'status': account.get('status', ''),
+            'license': account.get('license', ''),
+            'ttl': account.get('ttl', 0),
+        }
+    )
+
+
 def _homoglyph_permutations(sld):
     swaps = {
         'o': ['0'], '0': ['o'],
@@ -646,7 +735,7 @@ def _ensure_user_record(table, email):
             'pk': _user_pk(),
             'sk': _user_sk(email),
             'email': email,
-            'sponsor': 'Basic User',
+            'sponsor': 'Basic',
             'frequency': 'Daily',
             'monitors': 1,
             'threshold': 100,
@@ -1279,6 +1368,7 @@ def _render_form(authorization_header, identity, domains=None, matched_slds=None
     logout_endpoint_json = json.dumps(_resolve_logout_endpoint(LOGOUT_ENDPOINT))
     safe_email = html.escape(identity.get('email', 'unknown'))
     user_extra_fields = dict(user_extra_fields or {})
+    configuration_row = '<br><strong>Configuration:</strong> <a class="inline-link" href="#" onclick="showSettings(); return false;">Settings</a>'
 
     ordered_user_fields = []
     preferred_order = ['sponsor', 'frequency', 'threshold', 'monitors']
@@ -1844,6 +1934,7 @@ def _render_form(authorization_header, identity, domains=None, matched_slds=None
         <h1>Gone Fishing!</h1>
         <div class="identity">
             <strong>Email:</strong> {safe_email}
+            {configuration_row}
             {extra_identity_rows}
         </div>
 
@@ -2034,6 +2125,11 @@ def _render_form(authorization_header, identity, domains=None, matched_slds=None
                 if (activeView.name === 'possibilities' && activeView.domain) {{
                     domainPossibilitiesCache.delete(activeView.domain);
                     await showPossibilities(activeView.domain);
+                    return;
+                }}
+
+                if (activeView.name === 'settings') {{
+                    showSettings();
                     return;
                 }}
 
@@ -2519,6 +2615,119 @@ def _render_form(authorization_header, identity, domains=None, matched_slds=None
                 '</div>';
         }}
 
+        function renderSettingsView(message = '', success = null, account = null) {{
+            const hasMessage = String(message || '').trim().length > 0;
+            const safeMessage = escapeHtml(message || '');
+            const messageColor = success === true ? '#166534' : '#b42318';
+            const safeAccountEmail = escapeHtml(account?.email || '');
+            const safeAccountSubscription = escapeHtml(account?.subscription || 'Domains Monitor');
+            const safeAccountStatus = escapeHtml(account?.status || '');
+            const safeAccountLicense = escapeHtml(account?.license || '');
+            const safeAccountTtl = escapeHtml(String(account?.ttl || ''));
+
+            document.querySelector('main').innerHTML =
+                '<div class="card-actions">' +
+                '<button class="help-button" type="button" title="Lunker Help" onclick="toggleHelp()">?</button>' +
+                '<button class="refresh-button" type="button" title="Refresh Data" onclick="refreshCurrentView(event)">↺</button>' +
+                '<button class="logoff-button" type="button" title="Cognito Log Off" onclick="logOff()">X</button>' +
+                '</div>' +
+                '<img src="https://cdn.lukach.io/lunker.png" alt="Lunker Logo">' +
+                '<h1>Configuration</h1>' +
+                '<div style="text-align:left; margin: 0 0 16px; padding: 16px; border: 1px solid #e4e7ec; border-radius: 16px; background: #fff;">' +
+                '<p style="margin:0 0 6px;"><strong>Domains Monitor Subscription</strong></p>' +
+                '<p style="margin:0 0 14px; color:#475467;">Verify your API token to save the subscription record.</p>' +
+                '<label for="domains-monitor-token">API Token</label>' +
+                '<input id="domains-monitor-token" type="text" autocomplete="off" spellcheck="false">' +
+                '<div class="actions" style="text-align:left;"><button type="button" onclick="verifyDomainsMonitorToken(event)">Verify</button></div>' +
+                (hasMessage
+                    ? '<p id="settings-status" style="margin-top:10px; color: ' + messageColor + ';">' + safeMessage + '</p>'
+                    : '<p id="settings-status" style="margin-top:10px;"></p>') +
+                (account && account.email
+                    ? '<div style="margin:12px 0 0; padding:12px; border-radius:12px; background:#f9fafb; border:1px solid #eaecf0; line-height:1.5;">' +
+                        '<strong>Saved Subscription</strong><br>' +
+                        '<strong>Email:</strong> ' + safeAccountEmail + '<br>' +
+                        '<strong>Subscription:</strong> ' + safeAccountSubscription + '<br>' +
+                        '<strong>Status:</strong> ' + safeAccountStatus + '<br>' +
+                        '<strong>License:</strong> ' + safeAccountLicense + '<br>' +
+                        '<strong>TTL:</strong> ' + safeAccountTtl +
+                      '</div>'
+                    : '') +
+                '</div>' +
+                '<div class="actions"><a class="btn-primary" href="#" onclick="goHome(); return false;">Back</a></div>';
+        }}
+
+        function showSettings() {{
+            activeView = {{
+                name: 'settings',
+                domain: ''
+            }};
+            renderSettingsView();
+        }}
+
+        async function verifyDomainsMonitorToken(event) {{
+            if (event) {{
+                event.preventDefault();
+                event.stopPropagation();
+            }}
+
+            const tokenInput = document.getElementById('domains-monitor-token');
+            const statusEl = document.getElementById('settings-status');
+            const apiToken = String(tokenInput?.value || '').trim();
+            const authHeader = {auth_header_json} || '';
+
+            if (!apiToken) {{
+                if (statusEl) {{
+                    statusEl.style.color = '#b42318';
+                    statusEl.textContent = 'API token is required.';
+                }}
+                return;
+            }}
+
+            if (statusEl) {{
+                statusEl.style.color = '#166534';
+                statusEl.textContent = 'Verifying...';
+            }}
+
+            try {{
+                const response = await fetch({api_endpoint_json}, {{
+                    method: 'POST',
+                    credentials: 'include',
+                    cache: 'no-store',
+                    headers: {{
+                        'Content-Type': 'application/json',
+                        ...(authHeader ? {{ 'Authorization': authHeader }} : {{}})
+                    }},
+                    body: JSON.stringify({{ action: 'VerifyDomainsMonitorToken', apiToken }})
+                }});
+
+                const payload = await response.json().catch(() => ({{}}));
+                const ok = Boolean(response.ok && payload && payload.ok);
+                const message = String(payload?.message || (ok ? 'Verified and saved.' : 'Verification failed.'));
+
+                renderSettingsView(
+                    message,
+                    ok,
+                    ok ? {{
+                        email: payload?.email || '',
+                        status: payload?.status || '',
+                        license: payload?.license || '',
+                        ttl: payload?.ttl || '',
+                    }} : null,
+                );
+
+                const newTokenInput = document.getElementById('domains-monitor-token');
+                if (newTokenInput) {{
+                    newTokenInput.value = apiToken;
+                }}
+            }} catch (err) {{
+                renderSettingsView('Verification failed: ' + (err?.message || 'Unexpected error.'), false, null);
+                const newTokenInput = document.getElementById('domains-monitor-token');
+                if (newTokenInput) {{
+                    newTokenInput.value = apiToken;
+                }}
+            }}
+        }}
+
         async function showPossibilities(domain) {{
             activeView = {{
                 name: 'possibilities',
@@ -2771,6 +2980,7 @@ def _normalize_action(action):
         'getdomainsections': 'GetDomainSections',
         'getdomainpermutations': 'GetDomainPermutations',
         'getdomainpossibilities': 'GetDomainPossibilities',
+        'verifydomainsmonitortoken': 'VerifyDomainsMonitorToken',
     }
     return mapping.get(normalized, 'PutItem')
 
@@ -2847,6 +3057,34 @@ def _handle_request(event, _context):
             except (BotoCoreError, ClientError, KeyError, TypeError, ValueError):
                 possibilities = []
             return _json_response({'possibilities': possibilities})
+
+        if action == 'VerifyDomainsMonitorToken':
+            account, error = _verify_domains_monitor_account(payload.get('apiToken', ''))
+            if error:
+                return _json_response({'ok': False, 'message': error}, status_code=400)
+
+            subscription_table = _get_env_table('SUBSCRIPTION_TABLE', 'subscription')
+            try:
+                _put_domains_monitor_subscription(subscription_table, account)
+            except (BotoCoreError, ClientError, KeyError, TypeError, ValueError):
+                return _json_response(
+                    {
+                        'ok': False,
+                        'message': 'Token verified, but saving the subscription record failed.',
+                    },
+                    status_code=500,
+                )
+
+            return _json_response(
+                {
+                    'ok': True,
+                    'message': 'Token verified and subscription saved.',
+                    'email': account.get('email', ''),
+                    'status': account.get('status', ''),
+                    'license': account.get('license', ''),
+                    'ttl': account.get('ttl', 0),
+                }
+            )
 
         identity = _fetch_user_identity(authorization_header)
         email = identity.get('email', 'unknown')
