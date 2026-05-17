@@ -4,6 +4,7 @@ import html
 import json
 import os
 import time
+from decimal import Decimal
 from urllib.parse import urlsplit, urlunsplit
 
 import boto3
@@ -401,19 +402,30 @@ def _get_user_extra_fields(table, email):
         if key in ('pk', 'sk', 'email', 'region'):
             continue
 
-        if isinstance(value, (str, int, float, bool)):
-            extra_fields[key] = str(value)
-        elif isinstance(value, (list, dict, set, tuple)):
-            try:
-                extra_fields[key] = json.dumps(value, sort_keys=True)
-            except (TypeError, ValueError):
-                extra_fields[key] = str(value)
-        elif value is None:
-            continue
-        else:
-            extra_fields[key] = str(value)
+        normalized_value = _stringify_user_extra_field_value(value)
+        if normalized_value is not None:
+            extra_fields[key] = normalized_value
 
     return dict(sorted(extra_fields.items(), key=lambda item: item[0]))
+
+
+def _stringify_user_extra_field_value(value):
+    if value is None:
+        return None
+
+    if isinstance(value, Decimal):
+        return str(value)
+
+    if isinstance(value, (str, int, float, bool)):
+        return str(value)
+
+    if isinstance(value, (list, dict, set, tuple)):
+        try:
+            return json.dumps(value, sort_keys=True)
+        except (TypeError, ValueError):
+            return str(value)
+
+    return str(value)
 
 
 def _format_user_extra_field_label(key):
@@ -696,6 +708,11 @@ def _get_user_monitors_count(users_table, email):
     if isinstance(monitors, int):
         return max(0, monitors)
 
+    if isinstance(monitors, Decimal):
+        if monitors.is_nan() or monitors.is_infinite():
+            return 0
+        return max(0, int(monitors))
+
     if isinstance(monitors, str):
         try:
             return max(0, int(monitors.strip()))
@@ -708,6 +725,15 @@ def _get_user_monitors_count(users_table, email):
 def _get_watchlist_domain_count(watchlist_table, email):
     if not email or email == 'unknown':
         return 0
+
+    # Count via listing to include both primary-key and legacy index paths.
+    # This prevents undercounting when a user's watchlist contains mixed schemas.
+    try:
+        domains = _list_watchlist_domains(watchlist_table, email)
+        if isinstance(domains, list):
+            return len(domains)
+    except (BotoCoreError, ClientError, KeyError, TypeError, ValueError, AttributeError):
+        pass
 
     try:
         response = watchlist_table.query(
@@ -752,26 +778,38 @@ def _process_submission(raw_domain, email, action):
     if not _tld_exists(tld_table, tld):
         return domain, False, f'Unknown top-level domain: {tld}'
 
-    # Enforce monitors limit using correct queries
-    monitors = _get_user_monitors_count(users_table, email)
-    domain_count = _get_watchlist_domain_count(watchlist_table, email)
-    if monitors > 0 and domain_count >= monitors:
-        return domain, False, f'You have reached your monitors limit ({monitors}). Remove a domain before adding another.'
-
     normalized_action = (action or '').strip().lower()
 
-    try:
-        if normalized_action == 'deleteitem':
+    if normalized_action == 'deleteitem':
+        try:
             if not _watchlist_domain_exists(watchlist_table, email, domain):
-                return domain, False, 'Domain is not in your watchlist.'
+                return domain, False, 'That domain is not in your watchlist, so there is nothing to delete.'
             _delete_watchlist_domain(watchlist_table, email, domain)
             return domain, True, 'Deleted'
+        except (BotoCoreError, ClientError, KeyError, TypeError, ValueError):
+            return domain, False, 'An error occurred while removing the domain.'
 
+    _ensure_user_record(users_table, email)
+
+    try:
         if _watchlist_domain_exists(watchlist_table, email, domain):
             return domain, False, 'Domain already exists in your watchlist.'
 
-        _ensure_user_record(users_table, email)
+        # Enforce the monitors limit only for new domains.
+        monitors = _get_user_monitors_count(users_table, email)
+        domain_count = _get_watchlist_domain_count(watchlist_table, email)
+        if monitors > 0 and domain_count >= monitors:
+            return domain, False, f'You have reached your monitors limit ({monitors}). Remove a domain before adding another.'
+
         _put_watchlist_domain(watchlist_table, email, domain)
+
+        monitors = _get_user_monitors_count(users_table, email)
+        if monitors > 0:
+            domain_count = _get_watchlist_domain_count(watchlist_table, email)
+            if domain_count > monitors:
+                _delete_watchlist_domain(watchlist_table, email, domain)
+                return domain, False, f'You have reached your monitors limit ({monitors}). Remove a domain before adding another.'
+
         return domain, True, 'Saved'
     except (BotoCoreError, ClientError, KeyError, TypeError, ValueError) as exc:
         return domain, False, str(exc)
@@ -1240,7 +1278,6 @@ def _render_form(authorization_header, identity, domains=None, matched_slds=None
     api_endpoint_json = json.dumps(_resolve_home_api_endpoint(API_ENDPOINT))
     logout_endpoint_json = json.dumps(_resolve_logout_endpoint(LOGOUT_ENDPOINT))
     safe_email = html.escape(identity.get('email', 'unknown'))
-    safe_region = html.escape(str(identity.get('region', '')))
     user_extra_fields = dict(user_extra_fields or {})
 
     ordered_user_fields = []
@@ -1251,8 +1288,6 @@ def _render_form(authorization_header, identity, domains=None, matched_slds=None
     ordered_user_fields.extend(user_extra_fields.items())
 
     extra_identity_rows = ''
-    if safe_region:
-        extra_identity_rows += f'<br><strong>Region</strong>: {safe_region}'
 
     for key, value in ordered_user_fields:
         safe_key = html.escape(_format_user_extra_field_label(key))
@@ -1321,6 +1356,7 @@ def _render_form(authorization_header, identity, domains=None, matched_slds=None
             background: #ffffff;
             border-radius: 16px;
             box-shadow: 0 18px 40px rgba(16, 35, 60, 0.12);
+            text-align: center;
         }}
 
         img {{
@@ -1807,7 +1843,8 @@ def _render_form(authorization_header, identity, domains=None, matched_slds=None
 
         <h1>Gone Fishing!</h1>
         <div class="identity">
-            <strong>Email:</strong> {safe_email}{extra_identity_rows}
+            <strong>Email:</strong> {safe_email}
+            {extra_identity_rows}
         </div>
 
         <form id="home-form">
@@ -2273,12 +2310,12 @@ def _render_form(authorization_header, identity, domains=None, matched_slds=None
             let segmentStart = 0;
             while (segmentStart < rawText.length) {{
                 const styleCode = styleMap[segmentStart];
-                let segmentEnd = segmentStart + 1;
-                while (segmentEnd < rawText.length && styleMap[segmentEnd] === styleCode) {{
-                    segmentEnd += 1;
+                let segment_end = segment_start + 1;
+                while (segment_end < rawText.length && styleMap[segment_end] === styleCode) {{
+                    segment_end += 1;
                 }}
 
-                const segmentText = escapeHtml(rawText.slice(segmentStart, segmentEnd));
+                const segmentText = escapeHtml(rawText.slice(segment_start, segment_end));
                 if (styleCode === 2) {{
                     output += '<span class="exact-sld-text">' + segmentText + '</span>';
                 }} else if (styleCode === 1) {{
@@ -2287,7 +2324,7 @@ def _render_form(authorization_header, identity, domains=None, matched_slds=None
                     output += segmentText;
                 }}
 
-                segmentStart = segmentEnd;
+                segment_start = segment_end;
             }}
 
             return output;
@@ -2453,92 +2490,6 @@ def _render_form(authorization_header, identity, domains=None, matched_slds=None
                 possibilities: safePossibilities,
                 permutationTerms,
             }});
-
-            const suspectSection = safeSections.suspect || {{
-                openSourceIntelligence: [],
-                domainsMonitorSubscription: []
-            }};
-            const newRegistrations = safeSections.newRegistrations || {{
-                daily: [],
-                weekly: [],
-                monthly: []
-            }};
-            const expiredRegistrations = safeSections.expiredRegistrations || {{
-                daily: [],
-                weekly: [],
-                monthly: []
-            }};
-
-            const suspectContent =
-                '<h4>Suspect Domains</h4>' +
-                renderCollapsibleList('Open Source Intelligence', suspectSection.openSourceIntelligence, {{
-                    emphasizeRows: true,
-                    alertIfPositive: true,
-                    matchSld: selectedSld,
-                    permutationTerms,
-                }}) +
-                renderCollapsibleList('Domains Monitor Subscription', suspectSection.domainsMonitorSubscription, {{
-                    emphasizeRows: true,
-                    alertIfPositive: true,
-                    matchSld: selectedSld,
-                    permutationTerms,
-                }});
-
-            const newRegistrationsContent =
-                '<h4>New Registrations</h4>' +
-                renderCollapsibleList('Daily', newRegistrations.daily, {{
-                    emphasizeRows: true,
-                    alertIfPositive: true,
-                    matchSld: selectedSld,
-                    permutationTerms,
-                }}) +
-                renderCollapsibleList('Weekly', newRegistrations.weekly, {{
-                    emphasizeRows: true,
-                    alertIfPositive: true,
-                    matchSld: selectedSld,
-                    permutationTerms,
-                }}) +
-                renderCollapsibleList('Monthly', newRegistrations.monthly, {{
-                    emphasizeRows: true,
-                    alertIfPositive: true,
-                    matchSld: selectedSld,
-                    permutationTerms,
-                }});
-
-            const expiredRegistrationsContent =
-                '<h4>Expired Registrations</h4>' +
-                renderCollapsibleList('Daily', expiredRegistrations.daily, {{
-                    emphasizeRows: true,
-                    alertIfPositive: true,
-                    matchSld: selectedSld,
-                    permutationTerms,
-                }}) +
-                renderCollapsibleList('Weekly', expiredRegistrations.weekly, {{
-                    emphasizeRows: true,
-                    alertIfPositive: true,
-                    matchSld: selectedSld,
-                    permutationTerms,
-                }}) +
-                renderCollapsibleList('Monthly', expiredRegistrations.monthly, {{
-                    emphasizeRows: true,
-                    alertIfPositive: true,
-                    matchSld: selectedSld,
-                    permutationTerms,
-                }});
-
-            const container = document.getElementById('dynamic-view');
-            container.innerHTML =
-                '<button class="refresh-button" type="button" title="Refresh Data" onclick="refreshCurrentView(event)">↺</button>' +
-                '<p><strong>Domain:</strong> ' + safeDomain + '</p>' +
-                '<p><strong>Permutations:</strong> <a class="inline-link" href="#" onclick="showPermutations(' + domainLiteral + '); return false;">' + String(safePermutations) + '</a></p>' +
-                '<p><strong>Possibilities:</strong> <a class="inline-link" href="#" onclick="showPossibilities(' + domainLiteral + '); return false;">' + String(safePossibilities) + '</a></p>' +
-                '<a href="#" onclick="goHome(); return false;">Back</a>' +
-                '<h3>Suspect Domains</h3>' +
-                '<section class="domain-sections">' +
-                    suspectContent +
-                    newRegistrationsContent +
-                    expiredRegistrationsContent +
-                '</section>';
         }}
 
         async function showDomain(domain) {{
@@ -2875,7 +2826,7 @@ def _handle_request(event, _context):
 
         operation = 'deletion' if action == 'DeleteItem' else 'submission'
         result_message = domain
-        if operation == 'submission' and not success and message:
+        if not success and message:
             result_message = f'{domain}\n\n{message}'
 
         html_body = _render_result(result_message, success, authorization_header, operation)

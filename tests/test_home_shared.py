@@ -1,4 +1,5 @@
 import base64
+from decimal import Decimal
 import json
 import os
 import time
@@ -178,6 +179,17 @@ class WebUiHandlerTests(unittest.TestCase):
 
         self.assertEqual(response['body'], '<html>deleted</html>')
         render_result.assert_called_once_with('example.com', True, 'token', 'deletion')
+
+    def test_post_delete_item_failure_renders_failure_message(self):
+        event = _post_event('DeleteItem')
+
+        with patch.object(home_shared, '_fetch_user_identity', return_value={'email': 'user@example.com'}), \
+                patch.object(home_shared, '_process_submission', return_value=('example.com', False, 'Nothing to delete.')), \
+                patch.object(home_shared, '_render_result', return_value='<html>delete-fail</html>') as render_result:
+            response = home_shared._handle_request(event, None)
+
+        self.assertEqual(response['body'], '<html>delete-fail</html>')
+        render_result.assert_called_once_with('example.com\n\nNothing to delete.', False, 'token', 'deletion')
 
     def test_post_invalid_json_defaults_to_put_item(self):
         event = {
@@ -373,8 +385,10 @@ class ProcessSubmissionTests(unittest.TestCase):
 
         with patch.object(home_shared, '_get_env_table', side_effect=[mock_tld_table, mock_watchlist_table, mock_users_table]), \
                 patch.object(home_shared, '_tld_exists', return_value=True), \
-            patch.object(home_shared, '_watchlist_domain_exists', return_value=False), \
                 patch.object(home_shared, '_ensure_user_record') as ensure_user_record, \
+                patch.object(home_shared, '_get_user_monitors_count', return_value=1), \
+                patch.object(home_shared, '_get_watchlist_domain_count', return_value=0), \
+                patch.object(home_shared, '_watchlist_domain_exists', return_value=False), \
                 patch.object(home_shared, '_put_watchlist_domain') as put_domain:
             domain, success, msg = home_shared._process_submission('example.com', 'user@example.com', 'PutItem')
 
@@ -390,15 +404,154 @@ class ProcessSubmissionTests(unittest.TestCase):
 
         with patch.object(home_shared, '_get_env_table', side_effect=[mock_tld_table, mock_watchlist_table, mock_users_table]), \
                 patch.object(home_shared, '_tld_exists', return_value=True), \
-                patch.object(home_shared, '_watchlist_domain_exists', return_value=True), \
                 patch.object(home_shared, '_ensure_user_record') as ensure_user_record, \
+                patch.object(home_shared, '_get_user_monitors_count', return_value=1), \
+                patch.object(home_shared, '_get_watchlist_domain_count', return_value=1), \
+                patch.object(home_shared, '_watchlist_domain_exists', return_value=True), \
                 patch.object(home_shared, '_put_watchlist_domain') as put_domain:
             domain, success, msg = home_shared._process_submission('example.com', 'user@example.com', 'PutItem')
 
         self.assertFalse(success)
         self.assertEqual(domain, 'example.com')
         self.assertIn('already exists', msg.lower())
-        ensure_user_record.assert_not_called()
+        # _ensure_user_record is called early as part of the flow
+        ensure_user_record.assert_called_once()
+        put_domain.assert_not_called()
+
+    def test_process_submission_put_item_allows_when_under_monitors_limit(self):
+        """User should be able to add domains when below their monitors limit"""
+        mock_tld_table = Mock()
+        mock_watchlist_table = Mock()
+        mock_users_table = Mock()
+
+        with patch.object(home_shared, '_get_env_table', side_effect=[mock_tld_table, mock_watchlist_table, mock_users_table]), \
+                patch.object(home_shared, '_tld_exists', return_value=True), \
+                patch.object(home_shared, '_ensure_user_record') as ensure_user_record, \
+                patch.object(home_shared, '_get_user_monitors_count', return_value=5), \
+                patch.object(home_shared, '_get_watchlist_domain_count', return_value=2), \
+                patch.object(home_shared, '_watchlist_domain_exists', return_value=False), \
+                patch.object(home_shared, '_put_watchlist_domain') as put_domain:
+            domain, success, msg = home_shared._process_submission('example.com', 'user@example.com', 'PutItem')
+
+        self.assertTrue(success)
+        self.assertEqual(domain, 'example.com')
+        ensure_user_record.assert_called_once()
+        put_domain.assert_called_once()
+
+    def test_process_submission_put_item_rejects_when_monitors_limit_reached(self):
+        """User should NOT be able to add domains when at their monitors limit"""
+        mock_tld_table = Mock()
+        mock_watchlist_table = Mock()
+        mock_users_table = Mock()
+
+        with patch.object(home_shared, '_get_env_table', side_effect=[mock_tld_table, mock_watchlist_table, mock_users_table]), \
+                patch.object(home_shared, '_tld_exists', return_value=True), \
+                patch.object(home_shared, '_ensure_user_record') as ensure_user_record, \
+                patch.object(home_shared, '_get_user_monitors_count', return_value=2), \
+                patch.object(home_shared, '_get_watchlist_domain_count', return_value=2), \
+            patch.object(home_shared, '_watchlist_domain_exists', return_value=False), \
+                patch.object(home_shared, '_put_watchlist_domain') as put_domain:
+            domain, success, msg = home_shared._process_submission('example.com', 'user@example.com', 'PutItem')
+
+        self.assertFalse(success)
+        self.assertEqual(domain, 'example.com')
+        self.assertIn('reached your monitors limit', msg.lower())
+        # _ensure_user_record is called to set up default monitors before quota check
+        ensure_user_record.assert_called_once()
+        # Domain should not be added since quota was reached
+        put_domain.assert_not_called()
+
+    def test_process_submission_put_item_rejects_when_over_monitors_limit(self):
+        """User should NOT be able to add domains when they exceed their monitors limit"""
+        mock_tld_table = Mock()
+        mock_watchlist_table = Mock()
+        mock_users_table = Mock()
+
+        with patch.object(home_shared, '_get_env_table', side_effect=[mock_tld_table, mock_watchlist_table, mock_users_table]), \
+                patch.object(home_shared, '_tld_exists', return_value=True), \
+                patch.object(home_shared, '_ensure_user_record') as ensure_user_record, \
+                patch.object(home_shared, '_get_user_monitors_count', return_value=2), \
+                patch.object(home_shared, '_get_watchlist_domain_count', return_value=5), \
+            patch.object(home_shared, '_watchlist_domain_exists', return_value=False), \
+                patch.object(home_shared, '_put_watchlist_domain') as put_domain:
+            domain, success, msg = home_shared._process_submission('example.com', 'user@example.com', 'PutItem')
+
+        self.assertFalse(success)
+        self.assertEqual(domain, 'example.com')
+        self.assertIn('reached your monitors limit', msg.lower())
+        # _ensure_user_record is called to set up default monitors before quota check
+        ensure_user_record.assert_called_once()
+        # Domain should not be added since quota was exceeded
+        put_domain.assert_not_called()
+
+    def test_process_submission_put_item_allows_with_zero_monitors_limit(self):
+        """User with monitors=0 (no limit) should always be able to add domains"""
+        mock_tld_table = Mock()
+        mock_watchlist_table = Mock()
+        mock_users_table = Mock()
+
+        with patch.object(home_shared, '_get_env_table', side_effect=[mock_tld_table, mock_watchlist_table, mock_users_table]), \
+                patch.object(home_shared, '_tld_exists', return_value=True), \
+                patch.object(home_shared, '_ensure_user_record') as ensure_user_record, \
+                patch.object(home_shared, '_get_user_monitors_count', return_value=0), \
+                patch.object(home_shared, '_get_watchlist_domain_count', return_value=100), \
+                patch.object(home_shared, '_watchlist_domain_exists', return_value=False), \
+                patch.object(home_shared, '_put_watchlist_domain') as put_domain:
+            domain, success, msg = home_shared._process_submission('example.com', 'user@example.com', 'PutItem')
+
+        self.assertTrue(success)
+        self.assertEqual(domain, 'example.com')
+        ensure_user_record.assert_called_once()
+        put_domain.assert_called_once()
+
+    def test_process_submission_post_submission_verification_catches_violation(self):
+        """Post-submission check should catch if domain count exceeds limit after adding"""
+        mock_tld_table = Mock()
+        mock_watchlist_table = Mock()
+        mock_users_table = Mock()
+
+        # Simulate race condition: pre-check sees count=0, but another client adds
+        # so post-check sees count=2 (exceeding limit of 1)
+        get_count_calls = [0, 2]  # First call (pre-check) returns 0, second call (post-check) returns 2
+        count_side_effect = iter(get_count_calls)
+        
+        with patch.object(home_shared, '_get_env_table', side_effect=[mock_tld_table, mock_watchlist_table, mock_users_table]), \
+                patch.object(home_shared, '_tld_exists', return_value=True), \
+                patch.object(home_shared, '_ensure_user_record'), \
+                patch.object(home_shared, '_get_user_monitors_count', side_effect=[1, 1]), \
+                patch.object(home_shared, '_get_watchlist_domain_count', side_effect=lambda *args: next(count_side_effect)), \
+                patch.object(home_shared, '_watchlist_domain_exists', return_value=False), \
+                patch.object(home_shared, '_put_watchlist_domain'), \
+                patch.object(home_shared, '_delete_watchlist_domain') as delete_domain:
+            domain, success, msg = home_shared._process_submission('example.com', 'user@example.com', 'PutItem')
+
+        # Should fail because post-check detected violation (count 2 exceeds limit 1)
+        self.assertFalse(success)
+        self.assertIn('reached your monitors limit', msg.lower())
+        # Domain should be deleted after being added due to violation
+        delete_domain.assert_called_once_with(mock_watchlist_table, 'user@example.com', 'example.com')
+
+    def test_process_submission_new_user_cannot_exceed_default_monitors_limit(self):
+        """New user with default monitors=1 should not be able to add more than 1 domain"""
+        mock_tld_table = Mock()
+        mock_watchlist_table = Mock()
+        mock_users_table = Mock()
+
+        with patch.object(home_shared, '_get_env_table', side_effect=[mock_tld_table, mock_watchlist_table, mock_users_table]), \
+                patch.object(home_shared, '_tld_exists', return_value=True), \
+                patch.object(home_shared, '_ensure_user_record') as ensure_user, \
+                patch.object(home_shared, '_get_user_monitors_count', return_value=1), \
+                patch.object(home_shared, '_get_watchlist_domain_count', return_value=1), \
+            patch.object(home_shared, '_watchlist_domain_exists', return_value=False), \
+                patch.object(home_shared, '_put_watchlist_domain') as put_domain:
+            domain, success, msg = home_shared._process_submission('example.com', 'user@example.com', 'PutItem')
+
+        # Should reject because new user + existing domain = at limit
+        self.assertFalse(success)
+        self.assertIn('reached your monitors limit', msg.lower())
+        # Ensure user record must be called to set up default monitors=1
+        ensure_user.assert_called_once_with(mock_users_table, 'user@example.com')
+        # Domain should not be added
         put_domain.assert_not_called()
 
     def test_process_submission_delete_item_success(self):
@@ -428,8 +581,77 @@ class ProcessSubmissionTests(unittest.TestCase):
 
         self.assertFalse(success)
         self.assertEqual(domain, 'example.com')
-        self.assertIn('not in your watchlist', msg.lower())
+        self.assertIn('nothing to delete', msg.lower())
         delete_domain.assert_not_called()
+
+    def test_process_submission_delete_item_bypasses_monitors_limit(self):
+        mock_tld_table = Mock()
+        mock_watchlist_table = Mock()
+        mock_users_table = Mock()
+
+        with patch.object(home_shared, '_get_env_table', side_effect=[mock_tld_table, mock_watchlist_table, mock_users_table]), \
+                patch.object(home_shared, '_tld_exists', return_value=True), \
+                patch.object(home_shared, '_get_user_monitors_count', return_value=1), \
+                patch.object(home_shared, '_get_watchlist_domain_count', return_value=5), \
+                patch.object(home_shared, '_watchlist_domain_exists', return_value=True), \
+                patch.object(home_shared, '_delete_watchlist_domain') as delete_domain:
+            domain, success, msg = home_shared._process_submission('example.com', 'user@example.com', 'DeleteItem')
+
+        self.assertTrue(success)
+        self.assertEqual(domain, 'example.com')
+        self.assertEqual(msg, 'Deleted')
+        delete_domain.assert_called_once_with(mock_watchlist_table, 'user@example.com', 'example.com')
+
+
+class WatchlistDomainCountTests(unittest.TestCase):
+    def test_get_watchlist_domain_count_uses_listed_unique_domains(self):
+        watchlist_table = Mock()
+
+        with patch.object(home_shared, '_list_watchlist_domains', return_value=['alpha.com', 'beta.com']):
+            count = home_shared._get_watchlist_domain_count(watchlist_table, 'user@example.com')
+
+        self.assertEqual(count, 2)
+        watchlist_table.query.assert_not_called()
+
+    def test_get_watchlist_domain_count_falls_back_to_query_when_listing_fails(self):
+        watchlist_table = Mock()
+        watchlist_table.query.return_value = {'Count': '3'}
+
+        with patch.object(home_shared, '_list_watchlist_domains', side_effect=TypeError('boom')):
+            count = home_shared._get_watchlist_domain_count(watchlist_table, 'user@example.com')
+
+        self.assertEqual(count, 3)
+        watchlist_table.query.assert_called_once()
+
+
+class UserMonitorsCountTests(unittest.TestCase):
+    def test_get_user_monitors_count_supports_decimal_values(self):
+        users_table = Mock()
+
+        with patch.object(home_shared, '_query_user_record', return_value={'monitors': Decimal('2')}):
+            count = home_shared._get_user_monitors_count(users_table, 'user@example.com')
+
+        self.assertEqual(count, 2)
+
+    def test_process_submission_rejects_when_decimal_monitors_limit_reached(self):
+        mock_tld_table = Mock()
+        mock_watchlist_table = Mock()
+        mock_users_table = Mock()
+
+        with patch.object(home_shared, '_get_env_table', side_effect=[mock_tld_table, mock_watchlist_table, mock_users_table]), \
+                patch.object(home_shared, '_tld_exists', return_value=True), \
+                patch.object(home_shared, '_ensure_user_record') as ensure_user_record, \
+                patch.object(home_shared, '_query_user_record', return_value={'monitors': Decimal('1')}), \
+                patch.object(home_shared, '_get_watchlist_domain_count', return_value=1), \
+            patch.object(home_shared, '_watchlist_domain_exists', return_value=False), \
+                patch.object(home_shared, '_put_watchlist_domain') as put_domain:
+            domain, success, msg = home_shared._process_submission('example.com', 'user@example.com', 'PutItem')
+
+        self.assertFalse(success)
+        self.assertEqual(domain, 'example.com')
+        self.assertIn('reached your monitors limit', msg.lower())
+        ensure_user_record.assert_called_once_with(mock_users_table, 'user@example.com')
+        put_domain.assert_not_called()
 
 
 class RenderFormTests(unittest.TestCase):
@@ -437,7 +659,7 @@ class RenderFormTests(unittest.TestCase):
         html = home_shared._render_form('token', {'email': 'user@example.com', 'region': 'us-east-1'}, [], set())
         self.assertIn('Gone Fishing!', html)
         self.assertIn('user@example.com', html)
-        self.assertIn('us-east-1', html)
+        self.assertNotIn('us-east-1', html)
         self.assertIn('Empty!', html)
 
     def test_render_form_with_domains(self):

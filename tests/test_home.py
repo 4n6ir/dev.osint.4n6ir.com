@@ -1,6 +1,7 @@
 import json
 import os
 import unittest
+from decimal import Decimal
 from unittest.mock import patch
 
 # pyright: reportPrivateUsage=false, reportUnusedParameter=false
@@ -110,6 +111,21 @@ class HomeHandlerTests(unittest.TestCase):
 
         self.assertEqual(response['body'], '<html>deleted</html>')
         render_result.assert_called_once_with('example.com', True, 'token', 'deletion')
+
+    def test_post_delete_item_failure_renders_failure_message(self):
+        event = {
+            'requestContext': {'http': {'method': 'POST'}},
+            'headers': {'Authorization': 'token'},
+            'body': json.dumps({'action': 'DeleteItem', 'entry': 'example.com'}),
+        }
+
+        with patch.object(home, '_fetch_user_identity', return_value={'email': 'user@example.com'}), \
+                patch.object(home, '_process_submission', return_value=('example.com', False, 'Nothing to delete.')), \
+                patch.object(home, '_render_result', return_value='<html>delete-fail</html>') as render_result:
+            response = home.handle_request(event, None)
+
+        self.assertEqual(response['body'], '<html>delete-fail</html>')
+        render_result.assert_called_once_with('example.com\n\nNothing to delete.', False, 'token', 'deletion')
 
 
 class WatchlistTests(unittest.TestCase):
@@ -225,15 +241,18 @@ class WatchlistTests(unittest.TestCase):
     def test_process_submission_put_item_rejects_duplicate_domain(self):
         with patch.object(home, '_get_env_table', side_effect=[object(), object(), object()]), \
                 patch.object(home, '_tld_exists', return_value=True), \
-                patch.object(home, '_watchlist_domain_exists', return_value=True), \
                 patch.object(home, '_ensure_user_record') as ensure_user_record, \
+                patch.object(home, '_get_user_monitors_count', return_value=1), \
+                patch.object(home, '_get_watchlist_domain_count', return_value=1), \
+                patch.object(home, '_watchlist_domain_exists', return_value=True), \
                 patch.object(home, '_put_watchlist_domain') as put_domain:
             domain, success, message = home.process_submission('example.com', 'user@example.com', 'PutItem')
 
         self.assertFalse(success)
         self.assertEqual(domain, 'example.com')
         self.assertIn('already exists', message.lower())
-        ensure_user_record.assert_not_called()
+        # _ensure_user_record is now called early as part of the flow
+        ensure_user_record.assert_called_once()
         put_domain.assert_not_called()
 
     def test_process_submission_delete_item_rejects_missing_domain(self):
@@ -245,7 +264,7 @@ class WatchlistTests(unittest.TestCase):
 
         self.assertFalse(success)
         self.assertEqual(domain, 'example.com')
-        self.assertIn('not in your watchlist', message.lower())
+        self.assertIn('nothing to delete', message.lower())
         delete_domain.assert_not_called()
 
 
@@ -383,6 +402,21 @@ class UserExtraFieldsTests(unittest.TestCase):
         self.assertNotIn('sk', fields)
         self.assertNotIn('email', fields)
         self.assertEqual(len(table.queries), 1)
+
+    def test_get_user_extra_fields_stringifies_decimal_threshold(self):
+        class UsersTable:
+            def query(self, **_kwargs):
+                return {
+                    'Items': [{
+                        'pk': 'OSINT#',
+                        'sk': 'OSINT#user@example.com#',
+                        'email': 'user@example.com',
+                        'threshold': Decimal('85'),
+                    }]
+                }
+
+        fields = home.get_user_extra_fields(UsersTable(), 'user@example.com')
+        self.assertEqual(fields['threshold'], '85')
 
     def test_get_user_extra_fields_falls_back_to_osint_sk(self):
         class UsersTable:
