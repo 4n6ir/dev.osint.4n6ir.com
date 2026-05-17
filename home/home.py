@@ -2046,42 +2046,6 @@ def _render_form(authorization_header, identity, domains=None, matched_slds=None
             }}
         }}
 
-        function renderDomainView(domain, payload) {{
-            const container = document.getElementById('dynamic-view');
-            const perms = Number.isFinite(payload.permutations) ? payload.permutations : 0;
-            const poss = Number.isFinite(payload.possibilities) ? payload.possibilities : 0;
-            const domainLiteral = JSON.stringify(String(domain || '')).replace(/"/g, '&quot;');
-            container.innerHTML =
-                '<button class="refresh-button" type="button" title="Refresh Data" onclick="refreshCurrentView(event)">↺</button>' +
-                '<p><strong>Domain:</strong> ' + domain + '</p>' +
-                '<p><strong>Permutations:</strong> <a class="inline-link" href="#" onclick="showPermutations(' + domainLiteral + '); return false;">' + String(perms) + '</a></p>' +
-                '<p><strong>Possibilities:</strong> <a class="inline-link" href="#" onclick="showPossibilities(' + domainLiteral + '); return false;">' + String(poss) + '</a></p>' +
-                '<a href="#" onclick="goHome(); return false;">Back</a>' +
-                '<h3>Suspect Domains</h3>';
-        }}
-
-        function renderPermutationsView(domain, payload) {{
-            const container = document.getElementById('dynamic-view');
-            const list = Array.isArray(payload) ? payload : [];
-            const domainLiteral = JSON.stringify(String(domain || '')).replace(/"/g, '&quot;');
-            const rows = list.length ? '<ol>' + list.map(item => '<li>' + item + '</li>').join('') + '</ol>' : '<ul><li>Empty!</li></ul>';
-            container.innerHTML =
-                '<button class="refresh-button" type="button" title="Refresh Data" onclick="refreshCurrentView(event)">↺</button>' +
-                '<h3>Permutations</h3>' + rows +
-                '<a href="#" onclick="showDomain(' + domainLiteral + '); return false;">Back</a>';
-        }}
-
-        function renderPossibilitiesView(domain, payload) {{
-            const container = document.getElementById('dynamic-view');
-            const list = Array.isArray(payload) ? payload : [];
-            const domainLiteral = JSON.stringify(String(domain || '')).replace(/"/g, '&quot;');
-            const rows = list.length ? '<ol>' + list.map(item => '<li>' + item + '</li>').join('') + '</ol>' : '<ul><li>Empty!</li></ul>';
-            container.innerHTML =
-                '<button class="refresh-button" type="button" title="Refresh Data" onclick="refreshCurrentView(event)">↺</button>' +
-                '<h3>Possibilities</h3>' + rows +
-                '<a href="#" onclick="showDomain(' + domainLiteral + '); return false;">Back</a>';
-        }}
-
         async function fetchDomainSections(domain) {{
             if (domainSectionsAbortController) {{
                 domainSectionsAbortController.abort();
@@ -2180,51 +2144,6 @@ def _render_form(authorization_header, identity, domains=None, matched_slds=None
             }}
         }}
 
-        async function showDomain(domain) {{
-            activeView = {{ name: 'domain', domain }};
-            const payload = await fetchDomainSections(domain);
-            if (!payload) {{
-                return;
-            }}
-            domainDetailsCache.set(domain, payload);
-            renderDomainView(domain, payload);
-        }}
-
-        async function showPermutations(domain) {{
-            activeView = {{ name: 'permutations', domain }};
-            let permutations = domainPermutationsCache.get(domain);
-            if (!permutations) {{
-                permutations = await fetchDomainPermutations(domain);
-                domainPermutationsCache.set(domain, permutations);
-            }}
-            renderPermutationsView(domain, permutations);
-        }}
-
-        async function showPossibilities(domain) {{
-            activeView = {{ name: 'possibilities', domain }};
-            let possibilities = domainPossibilitiesCache.get(domain);
-            if (!possibilities) {{
-                possibilities = await fetchDomainPossibilities(domain);
-                domainPossibilitiesCache.set(domain, possibilities);
-            }}
-            renderPossibilitiesView(domain, possibilities);
-        }}
-
-        function toggleHelp() {{
-            const modal = document.getElementById('lunker-help');
-            modal.classList.toggle('open');
-            document.body.classList.toggle('modal-open', modal.classList.contains('open'));
-        }}
-
-        function closeHelp() {{
-            const modal = document.getElementById('lunker-help');
-            modal.classList.remove('open');
-            document.body.classList.remove('modal-open');
-        }}
-
-        function logOff() {{
-            window.location.assign({logout_endpoint_json});
-        }}
 
         function escapeHtml(value) {{
             return String(value || '')
@@ -2310,12 +2229,12 @@ def _render_form(authorization_header, identity, domains=None, matched_slds=None
             let segmentStart = 0;
             while (segmentStart < rawText.length) {{
                 const styleCode = styleMap[segmentStart];
-                let segment_end = segment_start + 1;
-                while (segment_end < rawText.length && styleMap[segment_end] === styleCode) {{
-                    segment_end += 1;
+                let segmentEnd = segmentStart + 1;
+                while (segmentEnd < rawText.length && styleMap[segmentEnd] === styleCode) {{
+                    segmentEnd += 1;
                 }}
 
-                const segmentText = escapeHtml(rawText.slice(segment_start, segment_end));
+                const segmentText = escapeHtml(rawText.slice(segmentStart, segmentEnd));
                 if (styleCode === 2) {{
                     output += '<span class="exact-sld-text">' + segmentText + '</span>';
                 }} else if (styleCode === 1) {{
@@ -2324,7 +2243,7 @@ def _render_form(authorization_header, identity, domains=None, matched_slds=None
                     output += segmentText;
                 }}
 
-                segment_start = segment_end;
+                segmentStart = segmentEnd;
             }}
 
             return output;
@@ -2490,37 +2409,146 @@ def _render_form(authorization_header, identity, domains=None, matched_slds=None
                 possibilities: safePossibilities,
                 permutationTerms,
             }});
+
+            document.querySelector('main').innerHTML =
+                '<div class="card-actions">' +
+                '<button class="help-button" type="button" title="Lunker Help" onclick="toggleHelp()">?</button>' +
+                '<button class="refresh-button" type="button" title="Refresh Data" onclick="refreshCurrentView(event)">↺</button>' +
+                '<button class="logoff-button" type="button" title="Cognito Log Off" onclick="logOff()">X</button>' +
+                '</div>' +
+                '<img src="https://cdn.lukach.io/lunker.png" alt="Lunker Logo">' +
+                '<div style="text-align:center; margin: 8px 0 12px; line-height: 1.4;">' +
+                '<p style="margin:0;"><strong>Domain:</strong> ' + safeDomain + '</p>' +
+                '<p style="margin:4px 0 0;"><strong>Permutations:</strong> <a class="inline-link" href="#" onclick="showPermutations(' + domainLiteral + '); return false;">' + String(safePermutations) + '</a></p>' +
+                '<p style="margin:4px 0 0;"><strong>Possibilities:</strong> <a class="inline-link" href="#" onclick="showPossibilities(' + domainLiteral + '); return false;">' + String(safePossibilities) + '</a></p>' +
+                '</div>' +
+                '<div style="text-align:center;">' +
+                '<a class="btn-primary" href="#" onclick="goHome(); return false;">Back</a>' +
+                '</div>' +
+                '<div class="domain-sections">' +
+                '<h3>Suspect Domains</h3>' +
+                renderCollapsibleList('Open Source Intelligence', safeSections.suspect?.openSourceIntelligence || [], {{ emphasizeRows: true, alertIfPositive: true, matchSld: selectedSld, permutationTerms }}) +
+                renderCollapsibleList('Domains Monitor Subscription', safeSections.suspect?.domainsMonitorSubscription || [], {{ emphasizeRows: true, alertIfPositive: true, matchSld: selectedSld, permutationTerms }}) +
+                '<h3>New Domains</h3>' +
+                renderCollapsibleList('Daily', safeSections.newRegistrations?.daily || [], {{ emphasizeRows: true, alertIfPositive: true, matchSld: selectedSld, permutationTerms }}) +
+                renderCollapsibleList('Weekly', safeSections.newRegistrations?.weekly || [], {{ emphasizeRows: true, alertIfPositive: true, matchSld: selectedSld, permutationTerms }}) +
+                renderCollapsibleList('Monthly', safeSections.newRegistrations?.monthly || [], {{ emphasizeRows: true, alertIfPositive: true, matchSld: selectedSld, permutationTerms }}) +
+                '<h3>Expired Domains</h3>' +
+                renderCollapsibleList('Daily', safeSections.expiredRegistrations?.daily || [], {{ emphasizeRows: true, alertIfPositive: true, matchSld: selectedSld, permutationTerms }}) +
+                renderCollapsibleList('Weekly', safeSections.expiredRegistrations?.weekly || [], {{ emphasizeRows: true, alertIfPositive: true, matchSld: selectedSld, permutationTerms }}) +
+                renderCollapsibleList('Monthly', safeSections.expiredRegistrations?.monthly || [], {{ emphasizeRows: true, alertIfPositive: true, matchSld: selectedSld, permutationTerms }}) +
+                '</div>';
+        }}
+
+        function renderPermutationsView(domain, permutations) {{
+            const safeDomain = escapeHtml(domain);
+            const domainLiteral = JSON.stringify(String(domain || '')).replace(/"/g, '&quot;');
+            const selectedSld = extractSld(domain);
+
+            document.querySelector('main').innerHTML =
+                '<div class="card-actions">' +
+                '<button class="help-button" type="button" title="Lunker Help" onclick="toggleHelp()">?</button>' +
+                '<button class="refresh-button" type="button" title="Refresh Data" onclick="refreshCurrentView(event)">↺</button>' +
+                '<button class="logoff-button" type="button" title="Cognito Log Off" onclick="logOff()">X</button>' +
+                '</div>' +
+                '<img src="https://cdn.lukach.io/lunker.png" alt="Lunker Logo">' +
+                '<div style="text-align:center; margin: 8px 0 12px; line-height: 1.4;">' +
+                '<p style="margin:0;"><strong>Domain:</strong> ' + safeDomain + '</p>' +
+                '<p style="margin:4px 0 0;"><strong>Permutations:</strong> ' + String(Array.isArray(permutations) ? permutations.length : 0) + '</p>' +
+                '</div>' +
+                '<div style="text-align:center; margin: 0 0 12px;">' +
+                '<a class="btn-primary" href="#" onclick="showDomain(' + domainLiteral + '); return false;">Back</a>' +
+                '</div>' +
+                '<div class="domain-sections">' +
+                '<h3>Permutations</h3>' +
+                renderNumberedList(permutations || [], true, selectedSld) +
+                '</div>';
         }}
 
         async function showDomain(domain) {{
-            activeView = {{ name: 'domain', domain }};
-            const payload = await fetchDomainSections(domain);
-            if (!payload) {{
-                return;
-            }}
-
-            const safePayload = payload || {{}};
-            const safeSections = safePayload.sections || getEmptySections();
-            const safePermutations = Number.isFinite(safePayload.permutations)
-                ? safePayload.permutations
-                : 0;
-            const safePossibilities = Number.isFinite(safePayload.possibilities)
-                ? safePayload.possibilities
-                : 0;
-
-            let permutationTerms = [];
-            try {{
-                permutationTerms = await getDomainPermutationTerms(domain);
-            }} catch (_err) {{
-                permutationTerms = [];
-            }}
-
+            activeView = {{
+                name: 'domain',
+                domain,
+            }};
+            const [domainDetails, permutationTerms] = await Promise.all([
+                domainDetailsCache.get(domain) || fetchDomainSections(domain),
+                getDomainPermutationTerms(domain),
+            ]);
             renderDomainView(domain, {{
-                sections: safeSections,
-                permutations: safePermutations,
-                possibilities: safePossibilities,
+                ...domainDetails,
                 permutationTerms,
             }});
+        }}
+
+        async function showPermutations(domain) {{
+            activeView = {{
+                name: 'permutations',
+                domain,
+            }};
+            let permutations = domainPermutationsCache.get(domain);
+            if (!permutations) {{
+                permutations = await fetchDomainPermutations(domain);
+                domainPermutationsCache.set(domain, permutations);
+            }}
+
+            renderPermutationsView(domain, permutations);
+        }}
+
+        function renderPossibilitiesView(domain, possibilities, permutationTerms = []) {{
+            const safeDomain = escapeHtml(domain);
+            const domainLiteral = JSON.stringify(String(domain || '')).replace(/"/g, '&quot;');
+            const selectedSld = extractSld(domain);
+
+            document.querySelector('main').innerHTML =
+                '<div class="card-actions">' +
+                '<button class="help-button" type="button" title="Lunker Help" onclick="toggleHelp()">?</button>' +
+                '<button class="refresh-button" type="button" title="Refresh Data" onclick="refreshCurrentView(event)">↺</button>' +
+                '<button class="logoff-button" type="button" title="Cognito Log Off" onclick="logOff()">X</button>' +
+                '</div>' +
+                '<img src="https://cdn.lukach.io/lunker.png" alt="Lunker Logo">' +
+                '<div style="text-align:center; margin: 8px 0 12px; line-height: 1.4;">' +
+                '<p style="margin:0;"><strong>Domain:</strong> ' + safeDomain + '</p>' +
+                '<p style="margin:4px 0 0;"><strong>Possibilities:</strong> ' + String(Array.isArray(possibilities) ? possibilities.length : 0) + '</p>' +
+                '</div>' +
+                '<div style="text-align:center; margin: 0 0 12px;">' +
+                '<a class="btn-primary" href="#" onclick="showDomain(' + domainLiteral + '); return false;">Back</a>' +
+                '</div>' +
+                '<div class="domain-sections">' +
+                '<h3>Possibilities</h3>' +
+                renderNumberedList(possibilities || [], true, selectedSld, permutationTerms) +
+                '</div>';
+        }}
+
+        async function showPossibilities(domain) {{
+            activeView = {{
+                name: 'possibilities',
+                domain,
+            }};
+            let possibilities = domainPossibilitiesCache.get(domain);
+            if (!possibilities) {{
+                possibilities = await fetchDomainPossibilities(domain);
+                domainPossibilitiesCache.set(domain, possibilities);
+            }}
+
+            const permutationTerms = await getDomainPermutationTerms(domain);
+
+            renderPossibilitiesView(domain, possibilities, permutationTerms);
+        }}
+
+        function toggleHelp() {{
+            const modal = document.getElementById('lunker-help');
+            modal.classList.toggle('open');
+            document.body.classList.toggle('modal-open', modal.classList.contains('open'));
+        }}
+
+        function closeHelp() {{
+            const modal = document.getElementById('lunker-help');
+            modal.classList.remove('open');
+            document.body.classList.remove('modal-open');
+        }}
+
+        function logOff() {{
+            window.location.assign({logout_endpoint_json});
         }}
     </script>
 </body>
