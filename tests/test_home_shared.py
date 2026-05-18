@@ -116,21 +116,29 @@ class WebUiHandlerTests(unittest.TestCase):
         event = _post_event('GetDomainPermutations')
 
         with patch.object(home_shared, '_fetch_user_identity', return_value={'email': 'user@example.com'}), \
-                patch.object(home_shared, '_get_domain_permutations', return_value=['a.com', 'b.com']):
+                patch.object(home_shared, '_get_domain_permutation_entries', return_value=[
+                    {'permutation': 'a', 'enabled': 'ON', 'count': 7},
+                    {'permutation': 'b', 'enabled': 'OFF', 'count': 1},
+                ]):
             response = home_shared._handle_request(event, None)  # noqa: SLF001
 
         payload = json.loads(response['body'])
-        self.assertEqual(payload['permutations'], ['a.com', 'b.com'])
+        self.assertEqual(payload['permutations'], ['a'])
+        self.assertEqual(payload['permutationStates'], [
+            {'permutation': 'a', 'enabled': 'ON', 'count': 7},
+            {'permutation': 'b', 'enabled': 'OFF', 'count': 1},
+        ])
 
     def test_post_get_domain_permutations_failure_falls_back(self):
         event = _post_event('GetDomainPermutations')
 
         with patch.object(home_shared, '_fetch_user_identity', return_value={'email': 'user@example.com'}), \
-                patch.object(home_shared, '_get_domain_permutations', side_effect=TypeError('boom')):
+                patch.object(home_shared, '_get_domain_permutation_entries', side_effect=TypeError('boom')):
             response = home_shared._handle_request(event, None)  # noqa: SLF001
 
         payload = json.loads(response['body'])
         self.assertEqual(payload['permutations'], [])
+        self.assertEqual(payload['permutationStates'], [])
 
     def test_post_get_domain_domains_failure_falls_back(self):
         event = _post_event('GetDomainDomains')

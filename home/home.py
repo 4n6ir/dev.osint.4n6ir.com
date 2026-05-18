@@ -338,6 +338,41 @@ def _normalize_domain(entry):
     return entry.strip().lower().rstrip('.')
 
 
+def _normalize_permutation_value(value):
+    normalized = _normalize_domain(value)
+    if not normalized:
+        return ''
+
+    # Permutation list should display only SLD-like values (without TLD).
+    if '.' in normalized:
+        return normalized.split('.', 1)[0]
+
+    return normalized
+
+
+def _normalize_permutation_enabled(value):
+    normalized = str(value or '').strip().upper()
+    return 'OFF' if normalized == 'OFF' else 'ON'
+
+
+def _normalize_permutation_count(value):
+    if isinstance(value, int):
+        return max(0, value)
+
+    if isinstance(value, Decimal):
+        if value.is_nan() or value.is_infinite():
+            return 0
+        return max(0, int(value))
+
+    if isinstance(value, str):
+        try:
+            return max(0, int(value.strip()))
+        except ValueError:
+            return 0
+
+    return 0
+
+
 def _validate_domain(domain):
     if not domain:
         return False, 'Domain is required.'
@@ -1254,32 +1289,129 @@ def _get_domain_permutations(domain, email=''):
         return []
 
     item = response.get('Item') or {}
-    values = []
+    entries = _extract_permutation_entries(item)
+    return [entry['permutation'] for entry in entries]
 
-    def _normalize_permutation_value(value):
-        normalized = _normalize_domain(value)
-        if not normalized:
-            return ''
 
-        # Permutation list should display only SLD-like values (without TLD).
-        if '.' in normalized:
-            return normalized.split('.', 1)[0]
+def _extract_permutation_entries(item):
+    if not isinstance(item, dict):
+        return []
 
-        return normalized
+    entries_by_value = {}
+    ordered_entries = []
+
+    def _upsert_entry(permutation_value, enabled_value='ON', count_value=0):
+        normalized_permutation = _normalize_permutation_value(permutation_value)
+        if not normalized_permutation:
+            return
+
+        normalized_enabled = _normalize_permutation_enabled(enabled_value)
+        normalized_count = _normalize_permutation_count(count_value)
+        existing_entry = entries_by_value.get(normalized_permutation)
+        if existing_entry is None:
+            entry = {
+                'permutation': normalized_permutation,
+                'enabled': normalized_enabled,
+                'count': normalized_count,
+            }
+            entries_by_value[normalized_permutation] = entry
+            ordered_entries.append(entry)
+            return
+
+        existing_entry['enabled'] = normalized_enabled
+        existing_entry['count'] = max(_normalize_permutation_count(existing_entry.get('count', 0)), normalized_count)
 
     for value in item.get('permutations', []):
         if isinstance(value, dict):
-            permutation_value = _normalize_permutation_value(value.get('permutation', ''))
-            if permutation_value:
-                values.append(permutation_value)
+            _upsert_entry(
+                value.get('permutation', ''),
+                value.get('enabled', 'ON'),
+                value.get('count', 0),
+            )
         elif isinstance(value, str):
-            normalized = _normalize_permutation_value(value)
-            if normalized:
-                values.append(normalized)
+            _upsert_entry(value, 'ON', 0)
 
-    values.extend(_extract_values(item.get('perm')))
-    normalized_values = [_normalize_permutation_value(value) for value in values if value]
-    return sorted(set([value for value in normalized_values if value]))
+    for legacy_value in _extract_values(item.get('perm')):
+        _upsert_entry(legacy_value, 'ON', 0)
+
+    ordered_entries.sort(key=lambda row: row['permutation'])
+    return ordered_entries
+
+
+def _get_domain_permutation_entries(domain, email=''):
+    normalized_domain = _normalize_domain(domain)
+    is_valid, _ = _validate_domain(normalized_domain)
+    if not is_valid or not email or email == 'unknown':
+        return []
+
+    watchlist_table = _get_env_table('WATCHLIST_TABLE', 'watchlist')
+    try:
+        response = watchlist_table.get_item(
+            Key={'pk': _watchlist_pk(email), 'sk': _watchlist_item_sk(email, normalized_domain)}
+        )
+    except (BotoCoreError, ClientError, KeyError, TypeError):
+        return []
+
+    return _extract_permutation_entries(response.get('Item') or {})
+
+
+def _set_domain_permutation_enabled(domain, email, permutation, enabled):
+    normalized_domain = _normalize_domain(domain)
+    is_valid, _ = _validate_domain(normalized_domain)
+    if not is_valid:
+        return False, 'Domain is invalid.'
+
+    if not email or email == 'unknown':
+        return False, 'Could not determine user identity email.'
+
+    normalized_permutation = _normalize_permutation_value(permutation)
+    if not normalized_permutation:
+        return False, 'Permutation is invalid.'
+
+    enabled_state = _normalize_permutation_enabled(enabled)
+    watchlist_table = _get_env_table('WATCHLIST_TABLE', 'watchlist')
+    try:
+        response = watchlist_table.get_item(
+            Key={'pk': _watchlist_pk(email), 'sk': _watchlist_item_sk(email, normalized_domain)}
+        )
+    except (BotoCoreError, ClientError, KeyError, TypeError, ValueError):
+        return False, 'An error occurred while loading the domain permutations.'
+
+    item = response.get('Item')
+    if not isinstance(item, dict):
+        return False, 'Domain is not in your watchlist.'
+
+    entries = _extract_permutation_entries(item)
+    if not entries:
+        return False, 'No permutations are available for this domain.'
+
+    updated = False
+    for entry in entries:
+        if entry['permutation'] == normalized_permutation:
+            entry['enabled'] = enabled_state
+            updated = True
+            break
+
+    if not updated:
+        return False, 'Permutation was not found for this domain.'
+
+    item['permutations'] = [
+        {
+            'permutation': entry['permutation'],
+            'enabled': entry['enabled'],
+            'count': _normalize_permutation_count(entry.get('count', 0)),
+        }
+        for entry in entries
+    ]
+    item['count'] = len(item['permutations'])
+    item['updated'] = int(time.time())
+
+    try:
+        watchlist_table.put_item(Item=item)
+    except (BotoCoreError, ClientError, KeyError, TypeError, ValueError):
+        return False, 'An error occurred while updating the permutation.'
+
+    return True, 'Permutation updated.'
 
 
 def _get_permutation_count(domain, email=''):
@@ -1359,8 +1491,11 @@ def _render_form(authorization_header, identity, domains=None, matched_slds=None
     logout_endpoint_json = json.dumps(_resolve_logout_endpoint(LOGOUT_ENDPOINT))
     safe_email = html.escape(identity.get('email', 'unknown'))
     user_extra_fields = dict(user_extra_fields or {})
-    domains_monitor_subscription_json = json.dumps(domains_monitor_subscription or {}, default=_json_safe_value)
-    configuration_row = '<br><strong>Configuration:</strong> <a class="inline-link" href="#" onclick="showSettings(); return false;">Settings</a>'
+    domains_monitor_subscription = domains_monitor_subscription or {}
+    domains_monitor_subscription_json = json.dumps(domains_monitor_subscription, default=_json_safe_value)
+    subscription_email = html.escape(str(domains_monitor_subscription.get('email', '')).strip())
+    subscription_email_row = f'<br><strong>Email:</strong> {subscription_email}' if subscription_email else ''
+    configuration_row = '<br><strong>Configuration:</strong> <a class="inline-link" href="#" onclick="showSettings(); return false;">Settings</a>' + subscription_email_row
 
     ordered_user_fields = []
     preferred_order = ['sponsor', 'frequency', 'threshold', 'monitors']
@@ -1630,6 +1765,96 @@ def _render_form(authorization_header, identity, domains=None, matched_slds=None
         .domain-sections .exact-sld-text {{
             color: #ff0000;
             font-weight: 800;
+        }}
+
+        .permutation-list {{
+            list-style: none;
+            margin: 0;
+            padding: 0;
+        }}
+
+        .permutation-row {{
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            gap: 12px;
+            border: 1px solid #dbe5f0;
+            border-radius: 8px;
+            background: #f8fafc;
+            padding: 8px 10px;
+            margin-bottom: 8px;
+        }}
+
+        .permutation-main {{
+            display: flex;
+            align-items: center;
+            gap: 8px;
+            min-width: 0;
+        }}
+
+        .permutation-meta {{
+            display: flex;
+            align-items: center;
+            gap: 8px;
+            flex-wrap: wrap;
+        }}
+
+        .permutation-value {{
+            word-break: break-word;
+        }}
+
+        .permutation-state {{
+            font-size: 0.74rem;
+            font-weight: 700;
+            letter-spacing: 0.04em;
+            border-radius: 999px;
+            padding: 3px 8px;
+            white-space: nowrap;
+        }}
+
+        .permutation-state.on {{
+            background: #dcfce7;
+            color: #166534;
+        }}
+
+        .permutation-state.off {{
+            background: #fee2e2;
+            color: #b42318;
+        }}
+
+        .permutation-count {{
+            background: #e0f2fe;
+            color: #0c4a6e;
+            font-size: 0.74rem;
+            font-weight: 700;
+            letter-spacing: 0.02em;
+            border-radius: 999px;
+            padding: 3px 8px;
+            white-space: nowrap;
+        }}
+
+        .permutation-action {{
+            border: 0;
+            border-radius: 999px;
+            color: #ffffff;
+            cursor: pointer;
+            font-size: 0.82rem;
+            font-weight: 600;
+            padding: 6px 12px;
+            white-space: nowrap;
+        }}
+
+        .permutation-action.enable {{
+            background: #15803d;
+        }}
+
+        .permutation-action.disable {{
+            background: #b42318;
+        }}
+
+        .permutation-action:disabled {{
+            opacity: 0.6;
+            cursor: not-allowed;
         }}
 
         .card-actions {{
@@ -2187,15 +2412,100 @@ def _render_form(authorization_header, identity, domains=None, matched_slds=None
                     body: JSON.stringify({{ action: 'GetDomainPermutations', entry: domain }})
                 }});
                 if (domainPermutationsAbortController !== requestController) {{
-                    return [];
+                    return {{ terms: [], items: [] }};
                 }}
                 const payload = await response.json();
-                return Array.isArray(payload.permutations) ? payload.permutations : [];
+                let items = Array.isArray(payload.permutationStates) ? payload.permutationStates : [];
+                const terms = items.length > 0
+                    ? items
+                        .filter(item => _normalizePermutationEnabled(item?.enabled) === 'ON')
+                        .map(item => normalizeDomainKey(item?.permutation))
+                        .filter(term => term)
+                    : (Array.isArray(payload.permutations) ? payload.permutations : []);
+
+                if (items.length === 0 && Array.isArray(terms) && terms.length > 0) {{
+                    items = terms
+                        .map(term => extractSld(term))
+                        .filter(term => term)
+                        .map(term => ({{ permutation: term, enabled: 'ON', count: 0 }}));
+                }}
+                return {{ terms, items }};
             }} catch (err) {{
                 if (err && err.name === 'AbortError') {{
-                    return [];
+                    return {{ terms: [], items: [] }};
                 }}
                 throw err;
+            }}
+        }}
+
+        async function togglePermutation(domain, permutation, enabled, event) {{
+            if (event) {{
+                event.preventDefault();
+                event.stopPropagation();
+            }}
+
+            const authHeader = {auth_header_json} || '';
+            const normalizedDomain = normalizeDomainKey(domain);
+            const normalizedPermutation = normalizeDomainKey(permutation);
+            const nextEnabled = Boolean(enabled);
+
+            const allButtons = Array.from(document.querySelectorAll('button[data-permutation-toggle="true"]'));
+            allButtons.forEach((button) => {{
+                button.disabled = true;
+            }});
+
+            try {{
+                const response = await fetch({api_endpoint_json}, {{
+                    method: 'POST',
+                    credentials: 'include',
+                    cache: 'no-store',
+                    headers: {{
+                        'Content-Type': 'application/json',
+                        ...(authHeader ? {{ 'Authorization': authHeader }} : {{}})
+                    }},
+                    body: JSON.stringify({{
+                        action: 'ToggleDomainPermutation',
+                        entry: normalizedDomain,
+                        permutation: normalizedPermutation,
+                        enabled: nextEnabled ? 'ON' : 'OFF',
+                    }})
+                }});
+
+                const payload = await response.json().catch(() => ({{}}));
+                if (!response.ok || !payload || !payload.ok) {{
+                    throw new Error(payload?.message || ('HTTP ' + response.status));
+                }}
+
+                const cached = domainPermutationsCache.get(normalizedDomain) || {{ terms: [], items: [] }};
+                const currentItems = Array.isArray(cached.items) ? cached.items : [];
+                const updatedItems = currentItems.map((item) => {{
+                    const itemPermutation = normalizeDomainKey(item?.permutation);
+                    if (itemPermutation !== normalizedPermutation) {{
+                        return item;
+                    }}
+                    return {{
+                        ...item,
+                        enabled: nextEnabled ? 'ON' : 'OFF',
+                    }};
+                }});
+
+                const updatedTerms = updatedItems
+                    .filter((item) => _normalizePermutationEnabled(item?.enabled) === 'ON')
+                    .map((item) => normalizeDomainKey(item?.permutation))
+                    .filter((term) => term);
+
+                domainPermutationsCache.set(normalizedDomain, {{
+                    terms: updatedTerms,
+                    items: updatedItems,
+                }});
+                renderPermutationsView(normalizedDomain, updatedItems);
+            }} catch (err) {{
+                showRefreshError('Failed to update permutation state: ' + (err?.message || 'Unexpected error.'));
+                await showPermutations(normalizedDomain);
+            }} finally {{
+                allButtons.forEach((button) => {{
+                    button.disabled = false;
+                }});
             }}
         }}
 
@@ -2460,7 +2770,8 @@ def _render_form(authorization_header, identity, domains=None, matched_slds=None
                 domainPermutationsCache.set(domain, permutations);
             }}
 
-            return Array.isArray(permutations) ? permutations : [];
+            const terms = Array.isArray(permutations?.terms) ? permutations.terms : [];
+            return terms.map(term => normalizeDomainKey(term)).filter(term => term);
         }}
 
         function renderDomainView(domain, domainDetails) {{
@@ -2551,6 +2862,47 @@ def _render_form(authorization_header, identity, domains=None, matched_slds=None
             const safeDomain = escapeHtml(domain);
             const domainLiteral = JSON.stringify(String(domain || '')).replace(/"/g, '&quot;');
             const selectedSld = extractSld(domain);
+            const rows = Array.isArray(permutations) ? permutations : [];
+            const sortedRows = [...rows].sort((left, right) => {{
+                const leftCount = _normalizePermutationCount(left?.count);
+                const rightCount = _normalizePermutationCount(right?.count);
+                if (leftCount !== rightCount) {{
+                    return rightCount - leftCount;
+                }}
+
+                const leftPermutation = normalizeDomainKey(left?.permutation);
+                const rightPermutation = normalizeDomainKey(right?.permutation);
+                return leftPermutation.localeCompare(rightPermutation);
+            }});
+
+            const renderedRows = sortedRows.length > 0
+                ? '<ul class="permutation-list">' + sortedRows.map((row) => {{
+                    const rawPermutation = normalizeDomainKey(row?.permutation);
+                    const isEnabled = _normalizePermutationEnabled(row?.enabled);
+                    const itemCount = _normalizePermutationCount(row?.count);
+                    const statusClass = isEnabled === 'ON' ? 'on' : 'off';
+                    const statusLabel = isEnabled === 'ON' ? 'ON' : 'OFF';
+                    const actionLabel = isEnabled === 'ON' ? 'Disable' : 'Enable';
+                    const actionClass = isEnabled === 'ON' ? 'disable' : 'enable';
+                    const targetEnabled = isEnabled === 'ON' ? 'false' : 'true';
+                    const clickHandler = 'togglePermutation(' +
+                        domainLiteral + ', ' +
+                        JSON.stringify(rawPermutation).replace(/"/g, '&quot;') + ', ' +
+                        targetEnabled +
+                        ', event); return false;';
+
+                    return '<li class="permutation-row">' +
+                        '<div class="permutation-main">' +
+                        '<span class="permutation-value">' + highlightDomainSubstrings(rawPermutation, [selectedSld], []) + '</span>' +
+                        '<div class="permutation-meta">' +
+                        '<span class="permutation-state ' + statusClass + '">' + statusLabel + '</span>' +
+                        '<span class="permutation-count">Count: ' + String(itemCount) + '</span>' +
+                        '</div>' +
+                        '</div>' +
+                        '<button data-permutation-toggle="true" class="permutation-action ' + actionClass + '" type="button" onclick="' + clickHandler + '">' + actionLabel + '</button>' +
+                        '</li>';
+                }}).join('') + '</ul>'
+                : '<ul><li>Empty!</li></ul>';
 
             document.querySelector('main').innerHTML =
                 '<div class="card-actions">' +
@@ -2561,16 +2913,28 @@ def _render_form(authorization_header, identity, domains=None, matched_slds=None
                 '<img src="https://cdn.lukach.io/lunker.png" alt="Lunker Logo">' +
                 '<div style="text-align:center; margin: 8px 0 12px; line-height: 1.4;">' +
                 '<p style="margin:0;"><strong>Domain:</strong> ' + safeDomain + '</p>' +
-                '<p style="margin:4px 0 0;"><strong>Permutations:</strong> ' + String(Array.isArray(permutations) ? permutations.length : 0) + '</p>' +
+                '<p style="margin:4px 0 0;"><strong>Permutations:</strong> ' + String(sortedRows.length) + '</p>' +
                 '</div>' +
                 '<div style="text-align:center; margin: 0 0 12px;">' +
                 '<a class="btn-primary" href="#" onclick="showDomain(' + domainLiteral + '); return false;">Back</a>' +
                 '</div>' +
                 '<div class="domain-sections">' +
                 '<h3>Permutations</h3>' +
-                renderNumberedList(permutations || [], true, selectedSld) +
+                renderedRows +
                 '</div>';
         }}
+
+            function _normalizePermutationEnabled(value) {{
+                return String(value || '').trim().toUpperCase() === 'OFF' ? 'OFF' : 'ON';
+            }}
+
+            function _normalizePermutationCount(value) {{
+                const parsed = Number.parseInt(String(value ?? '').trim(), 10);
+                if (!Number.isFinite(parsed) || parsed < 0) {{
+                    return 0;
+                }}
+                return parsed;
+            }}
 
         async function showDomain(domain) {{
             activeView = {{
@@ -2598,7 +2962,16 @@ def _render_form(authorization_header, identity, domains=None, matched_slds=None
                 domainPermutationsCache.set(domain, permutations);
             }}
 
-            renderPermutationsView(domain, permutations);
+            const items = Array.isArray(permutations?.items) ? permutations.items : [];
+            const terms = Array.isArray(permutations?.terms) ? permutations.terms : [];
+            const renderItems = items.length > 0
+                ? items
+                : terms
+                    .map(term => extractSld(term))
+                    .filter(term => term)
+                    .map(term => ({{ permutation: term, enabled: 'ON', count: 0 }}));
+
+            renderPermutationsView(domain, renderItems);
         }}
 
         async function showDomains(domain) {{
@@ -2986,6 +3359,7 @@ def _normalize_action(action):
         'deleteitem': 'DeleteItem',
         'getdomainsections': 'GetDomainSections',
         'getdomainpermutations': 'GetDomainPermutations',
+        'toggledomainpermutation': 'ToggleDomainPermutation',
         'getdomaindomains': 'GetDomainDomains',
         'verifydomainsmonitortoken': 'VerifyDomainsMonitorToken',
     }
@@ -3076,10 +3450,31 @@ def _handle_request(event, _context):
             identity = _fetch_user_identity(authorization_header)
             email = identity.get('email', 'unknown')
             try:
-                permutations = _get_domain_permutations(entry, email)
+                permutation_states = _get_domain_permutation_entries(entry, email)
+                permutations = [
+                    entry['permutation']
+                    for entry in permutation_states
+                    if _normalize_permutation_enabled(entry.get('enabled', 'ON')) == 'ON'
+                ]
             except (BotoCoreError, ClientError, KeyError, TypeError, ValueError):
                 permutations = []
-            return _json_response({'permutations': permutations})
+                permutation_states = []
+            return _json_response({
+                'permutations': permutations,
+                'permutationStates': permutation_states,
+            })
+
+        if action == 'ToggleDomainPermutation':
+            identity = _fetch_user_identity(authorization_header)
+            email = identity.get('email', 'unknown')
+            success, message = _set_domain_permutation_enabled(
+                entry,
+                email,
+                payload.get('permutation', ''),
+                payload.get('enabled', 'ON'),
+            )
+            status_code = 200 if success else 400
+            return _json_response({'ok': success, 'message': message}, status_code=status_code)
 
         if action == 'GetDomainDomains':
             identity = _fetch_user_identity(authorization_header)

@@ -202,6 +202,69 @@ class HomeHandlerTests(unittest.TestCase):
         self.assertEqual(payload['permutations'], 7)
         self.assertEqual(payload['domains'], 11)
 
+    def test_post_get_domain_permutations_returns_states(self):
+        event = {
+            'requestContext': {'http': {'method': 'POST'}},
+            'headers': {'Authorization': 'token'},
+            'body': json.dumps({'action': 'GetDomainPermutations', 'entry': 'example.com'}),
+        }
+
+        with patch.object(home, '_fetch_user_identity', return_value={'email': 'user@example.com'}), \
+            patch.object(home, '_get_domain_permutation_entries', return_value=[
+                {'permutation': 'examp1e', 'enabled': 'ON', 'count': 12},
+                {'permutation': 'exampl3', 'enabled': 'OFF', 'count': 3},
+            ]):
+            response = home.handle_request(event, None)
+
+        payload = json.loads(response['body'])
+        self.assertEqual(response['statusCode'], 200)
+        self.assertEqual(payload['permutations'], ['examp1e'])
+        self.assertEqual(payload['permutationStates'], [
+            {'permutation': 'examp1e', 'enabled': 'ON', 'count': 12},
+            {'permutation': 'exampl3', 'enabled': 'OFF', 'count': 3},
+        ])
+
+    def test_post_toggle_domain_permutation_success(self):
+        event = {
+            'requestContext': {'http': {'method': 'POST'}},
+            'headers': {'Authorization': 'token'},
+            'body': json.dumps({
+                'action': 'ToggleDomainPermutation',
+                'entry': 'example.com',
+                'permutation': 'exampl3',
+                'enabled': 'OFF',
+            }),
+        }
+
+        with patch.object(home, '_fetch_user_identity', return_value={'email': 'user@example.com'}), \
+            patch.object(home, '_set_domain_permutation_enabled', return_value=(True, 'Permutation updated.')) as toggle:
+            response = home.handle_request(event, None)
+
+        payload = json.loads(response['body'])
+        self.assertEqual(response['statusCode'], 200)
+        self.assertEqual(payload, {'ok': True, 'message': 'Permutation updated.'})
+        toggle.assert_called_once_with('example.com', 'user@example.com', 'exampl3', 'OFF')
+
+    def test_post_toggle_domain_permutation_failure(self):
+        event = {
+            'requestContext': {'http': {'method': 'POST'}},
+            'headers': {'Authorization': 'token'},
+            'body': json.dumps({
+                'action': 'ToggleDomainPermutation',
+                'entry': 'example.com',
+                'permutation': 'exampl3',
+                'enabled': 'OFF',
+            }),
+        }
+
+        with patch.object(home, '_fetch_user_identity', return_value={'email': 'user@example.com'}), \
+            patch.object(home, '_set_domain_permutation_enabled', return_value=(False, 'Permutation was not found for this domain.')):
+            response = home.handle_request(event, None)
+
+        payload = json.loads(response['body'])
+        self.assertEqual(response['statusCode'], 400)
+        self.assertEqual(payload, {'ok': False, 'message': 'Permutation was not found for this domain.'})
+
     def test_post_get_domain_domains_failure_falls_back(self):
         event = {
             'requestContext': {'http': {'method': 'POST'}},
@@ -628,6 +691,17 @@ class RenderFormTests(unittest.TestCase):
         self.assertIn('if (domainSectionsAbortController !== requestController) {', html)
         self.assertIn('if (domainPermutationsAbortController !== requestController) {', html)
         self.assertIn('if (domainMatchesAbortController !== requestController) {', html)
+
+    def test_render_form_includes_permutation_toggle_controls(self):
+        html = home.render_form('token', {'email': 'user@example.com', 'region': 'us-east-1'}, ['example.com'], {'example'})
+        self.assertIn('.permutation-action.enable', html)
+        self.assertIn('.permutation-action.disable', html)
+        self.assertIn('.permutation-count', html)
+        self.assertIn('const sortedRows = [...rows].sort((left, right) => {', html)
+        self.assertIn('return rightCount - leftCount;', html)
+        self.assertIn('return leftPermutation.localeCompare(rightPermutation);', html)
+        self.assertIn("action: 'ToggleDomainPermutation'", html)
+        self.assertIn('data-permutation-toggle="true"', html)
 
     def test_render_form_includes_webui_styles_and_logo(self):
         html = home.render_form('token', {'email': 'user@example.com', 'region': 'us-east-1'}, ['example.com'], {'example'})
