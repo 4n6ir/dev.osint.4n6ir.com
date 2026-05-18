@@ -71,7 +71,7 @@ def test_back_then_refresh_stays_on_home_view(monkeypatch):
                             {
                                 'sections': _empty_sections_payload(),
                                 'permutations': 2,
-                                'possibilities': 2,
+                                'domains': 2,
                             }
                         ),
                     )
@@ -82,6 +82,14 @@ def test_back_then_refresh_stays_on_home_view(monkeypatch):
                         status=200,
                         headers={'Content-Type': 'application/json'},
                         body=json.dumps({'permutations': ['example1.com', 'example2.com']}),
+                    )
+                    return
+
+                if action == 'GetDomainDomains':
+                    route.fulfill(
+                        status=200,
+                        headers={'Content-Type': 'application/json'},
+                        body=json.dumps({'domains': ['example.alpha.com', 'example.beta.com']}),
                     )
                     return
 
@@ -117,7 +125,7 @@ def test_back_then_refresh_stays_on_home_view(monkeypatch):
         browser.close()
 
 
-def test_refresh_stays_on_domain_permutations_and_possibilities_views(monkeypatch):
+def test_refresh_stays_on_domain_permutations_view(monkeypatch):
     api_url = 'https://api.test/home'
     monkeypatch.setattr(home, 'API_ENDPOINT', api_url)
     html = home.render_form(
@@ -153,7 +161,6 @@ def test_refresh_stays_on_domain_permutations_and_possibilities_views(monkeypatc
                             {
                                 'sections': _empty_sections_payload(),
                                 'permutations': 2,
-                                'possibilities': 2,
                             }
                         ),
                     )
@@ -164,14 +171,6 @@ def test_refresh_stays_on_domain_permutations_and_possibilities_views(monkeypatc
                         status=200,
                         headers={'Content-Type': 'application/json'},
                         body=json.dumps({'permutations': ['example1.com', 'example2.com']}),
-                    )
-                    return
-
-                if action == 'GetDomainPossibilities':
-                    route.fulfill(
-                        status=200,
-                        headers={'Content-Type': 'application/json'},
-                        body=json.dumps({'possibilities': ['example3.com', 'example4.com']}),
                     )
                     return
 
@@ -205,11 +204,11 @@ def test_refresh_stays_on_domain_permutations_and_possibilities_views(monkeypatc
         page.click("a:has-text('Back')")
         page.wait_for_selector('text=Suspect Domains')
 
-        possibilities_link = page.locator("p:has-text('Possibilities:') a.inline-link")
-        possibilities_link.click()
-        page.wait_for_selector("h3:has-text('Possibilities')")
+        domains_link = page.locator("p:has-text('Domains:') a.inline-link")
+        domains_link.click()
+        page.wait_for_selector("h3:has-text('Domains')")
         page.click('button.refresh-button')
-        page.wait_for_selector("h3:has-text('Possibilities')")
+        page.wait_for_selector("h3:has-text('Domains')")
 
         context.close()
         browser.close()

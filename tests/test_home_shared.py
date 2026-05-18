@@ -1,3 +1,6 @@
+# pyright: reportPrivateUsage=none, reportUnusedVariable=none
+# pylint: disable=protected-access,unused-variable
+
 import base64
 from decimal import Decimal
 import json
@@ -57,7 +60,7 @@ class WebUiHandlerTests(unittest.TestCase):
                 patch.object(home_shared, '_get_env_table', return_value=object()), \
                 patch.object(home_shared, '_list_watchlist_domains', return_value=['example.com']), \
                 patch.object(home_shared, '_get_matched_slds', return_value={'example'}):
-            response = home_shared._handle_request(event, None)
+            response = home_shared._handle_request(event, None)  # noqa: SLF001
 
         self.assertEqual(response['statusCode'], 200)
         self.assertEqual(response['headers']['Content-Type'], 'text/html; charset=utf-8')
@@ -71,42 +74,42 @@ class WebUiHandlerTests(unittest.TestCase):
         expected_sections = {'suspect': {'openSourceIntelligence': [], 'domainsMonitorSubscription': []}}
 
         with patch.object(home_shared, '_fetch_user_identity', return_value={'email': 'user@example.com'}), \
+                patch.object(home_shared, '_get_env_table', return_value=object()), \
+                patch.object(home_shared, '_get_domains_monitor_subscription', return_value={'email': 'user@example.com'}), \
                 patch.object(home_shared, '_get_domain_sections', return_value=expected_sections), \
-                patch.object(home_shared, '_get_permutation_count', return_value=7), \
-                patch.object(home_shared, '_get_possibility_count', return_value=5):
-            response = home_shared._handle_request(event, None)
+            patch.object(home_shared, '_get_permutation_count', return_value=7), \
+                patch.object(home_shared, '_get_domain_count', return_value=11):
+            response = home_shared._handle_request(event, None)  # noqa: SLF001
 
         payload = json.loads(response['body'])
         self.assertEqual(response['statusCode'], 200)
         self.assertEqual(response['headers']['Content-Type'], 'application/json; charset=utf-8')
         self.assertEqual(payload['sections'], expected_sections)
         self.assertEqual(payload['permutations'], 7)
-        self.assertEqual(payload['possibilities'], 5)
+        self.assertEqual(payload['domains'], 11)
 
     def test_post_get_domain_sections_failure_falls_back(self):
         event = _post_event('GetDomainSections')
 
         with patch.object(home_shared, '_fetch_user_identity', return_value={'email': 'user@example.com'}), \
                 patch.object(home_shared, '_get_domain_sections', side_effect=TypeError('boom')):
-            response = home_shared._handle_request(event, None)
+            response = home_shared._handle_request(event, None)  # noqa: SLF001
 
         payload = json.loads(response['body'])
         self.assertEqual(payload['sections'], {})
         self.assertEqual(payload['permutations'], 0)
-        self.assertEqual(payload['possibilities'], 0)
+        self.assertEqual(payload['domains'], 0)
 
     def test_post_get_domain_sections_action_is_case_and_whitespace_insensitive(self):
         event = _post_event('   GetDomainSections   ')
 
         with patch.object(home_shared, '_fetch_user_identity', return_value={'email': 'user@example.com'}) as fetch_identity, \
                 patch.object(home_shared, '_get_domain_sections', return_value={'suspect': {'openSourceIntelligence': [], 'domainsMonitorSubscription': []}}) as get_sections, \
-                patch.object(home_shared, '_get_permutation_count', return_value=1) as get_count, \
-                patch.object(home_shared, '_get_possibility_count', return_value=2) as get_possibility_count:
-            home_shared._handle_request(event, None)
+            patch.object(home_shared, '_get_permutation_count', return_value=1) as get_count:
+            home_shared._handle_request(event, None)  # noqa: SLF001
 
         get_sections.assert_called_once_with('example.com')
         get_count.assert_called_once_with('example.com', 'user@example.com')
-        get_possibility_count.assert_called_once_with('example.com')
         fetch_identity.assert_called_once_with('token')
 
     def test_post_get_domain_permutations_success(self):
@@ -114,7 +117,7 @@ class WebUiHandlerTests(unittest.TestCase):
 
         with patch.object(home_shared, '_fetch_user_identity', return_value={'email': 'user@example.com'}), \
                 patch.object(home_shared, '_get_domain_permutations', return_value=['a.com', 'b.com']):
-            response = home_shared._handle_request(event, None)
+            response = home_shared._handle_request(event, None)  # noqa: SLF001
 
         payload = json.loads(response['body'])
         self.assertEqual(payload['permutations'], ['a.com', 'b.com'])
@@ -124,28 +127,19 @@ class WebUiHandlerTests(unittest.TestCase):
 
         with patch.object(home_shared, '_fetch_user_identity', return_value={'email': 'user@example.com'}), \
                 patch.object(home_shared, '_get_domain_permutations', side_effect=TypeError('boom')):
-            response = home_shared._handle_request(event, None)
+            response = home_shared._handle_request(event, None)  # noqa: SLF001
 
         payload = json.loads(response['body'])
         self.assertEqual(payload['permutations'], [])
 
-    def test_post_get_domain_possibilities_success(self):
-        event = _post_event('GetDomainPossibilities')
+    def test_post_get_domain_domains_failure_falls_back(self):
+        event = _post_event('GetDomainDomains')
 
-        with patch.object(home_shared, '_get_domain_possibilities', return_value=['alpha.com', 'beta.com']):
-            response = home_shared._handle_request(event, None)
-
-        payload = json.loads(response['body'])
-        self.assertEqual(payload['possibilities'], ['alpha.com', 'beta.com'])
-
-    def test_post_get_domain_possibilities_failure_falls_back(self):
-        event = _post_event('GetDomainPossibilities')
-
-        with patch.object(home_shared, '_get_domain_possibilities', side_effect=TypeError('boom')):
-            response = home_shared._handle_request(event, None)
+        with patch.object(home_shared, '_get_domain_domains', side_effect=TypeError('boom')):
+            response = home_shared._handle_request(event, None)  # noqa: SLF001
 
         payload = json.loads(response['body'])
-        self.assertEqual(payload['possibilities'], [])
+        self.assertEqual(payload['domains'], [])
 
     def test_post_put_item_success_renders_submission_result(self):
         event = _post_event('PutItem')
@@ -153,7 +147,7 @@ class WebUiHandlerTests(unittest.TestCase):
         with patch.object(home_shared, '_fetch_user_identity', return_value={'email': 'user@example.com'}), \
                 patch.object(home_shared, '_process_submission', return_value=('example.com', True, 'saved')), \
                 patch.object(home_shared, '_render_result', return_value='<html>ok</html>') as render_result:
-            response = home_shared._handle_request(event, None)
+            response = home_shared._handle_request(event, None)  # noqa: SLF001
 
         self.assertEqual(response['body'], '<html>ok</html>')
         render_result.assert_called_once_with('example.com', True, 'token', 'submission')
@@ -164,7 +158,7 @@ class WebUiHandlerTests(unittest.TestCase):
         with patch.object(home_shared, '_fetch_user_identity', return_value={'email': 'user@example.com'}), \
                 patch.object(home_shared, '_process_submission', return_value=('bad', False, 'Invalid domain')), \
                 patch.object(home_shared, '_render_result', return_value='<html>fail</html>') as render_result:
-            response = home_shared._handle_request(event, None)
+            response = home_shared._handle_request(event, None)  # noqa: SLF001
 
         self.assertEqual(response['body'], '<html>fail</html>')
         render_result.assert_called_once_with('bad\n\nInvalid domain', False, 'token', 'submission')
@@ -175,7 +169,7 @@ class WebUiHandlerTests(unittest.TestCase):
         with patch.object(home_shared, '_fetch_user_identity', return_value={'email': 'user@example.com'}), \
                 patch.object(home_shared, '_process_submission', return_value=('example.com', True, 'deleted')), \
                 patch.object(home_shared, '_render_result', return_value='<html>deleted</html>') as render_result:
-            response = home_shared._handle_request(event, None)
+            response = home_shared._handle_request(event, None)  # noqa: SLF001
 
         self.assertEqual(response['body'], '<html>deleted</html>')
         render_result.assert_called_once_with('example.com', True, 'token', 'deletion')
@@ -207,48 +201,48 @@ class WebUiHandlerTests(unittest.TestCase):
         with patch.object(home_shared, '_fetch_user_identity', return_value={'email': 'user@example.com'}), \
                 patch.object(home_shared, '_process_submission', return_value=('example.com', True, 'saved')) as process_submission, \
                 patch.object(home_shared, '_render_result', return_value='<html>ok</html>'):
-            home_shared._handle_request(event, None)
+            home_shared._handle_request(event, None)  # noqa: SLF001
 
         process_submission.assert_called_once_with('', 'user@example.com', 'PutItem')
 
 
 class DomainNormalizationTests(unittest.TestCase):
     def test_normalize_domain_strips_whitespace(self):
-        self.assertEqual(home_shared._normalize_domain('  Example.COM  '), 'example.com')
+        self.assertEqual(home_shared._normalize_domain('  Example.COM  '), 'example.com')  # noqa: SLF001
 
     def test_normalize_domain_removes_trailing_dot(self):
-        self.assertEqual(home_shared._normalize_domain('example.com.'), 'example.com')
+        self.assertEqual(home_shared._normalize_domain('example.com.'), 'example.com')  # noqa: SLF001
 
     def test_normalize_domain_empty_string_returns_empty(self):
-        self.assertEqual(home_shared._normalize_domain(''), '')
+        self.assertEqual(home_shared._normalize_domain(''), '')  # noqa: SLF001
 
     def test_normalize_domain_non_string_returns_empty(self):
-        self.assertEqual(home_shared._normalize_domain(None), '')
-        self.assertEqual(home_shared._normalize_domain(123), '')
-        self.assertEqual(home_shared._normalize_domain([]), '')
+        self.assertEqual(home_shared._normalize_domain(None), '')  # noqa: SLF001
+        self.assertEqual(home_shared._normalize_domain(123), '')  # noqa: SLF001
+        self.assertEqual(home_shared._normalize_domain([]), '')  # noqa: SLF001
 
     def test_normalize_domain_multiple_dots(self):
-        self.assertEqual(home_shared._normalize_domain('sub.example.com'), 'sub.example.com')
+        self.assertEqual(home_shared._normalize_domain('sub.example.com'), 'sub.example.com')  # noqa: SLF001
 
 
 class DomainValidationTests(unittest.TestCase):
     def test_validate_domain_valid_format(self):
-        is_valid, msg = home_shared._validate_domain('example.com')
+        is_valid, msg = home_shared._validate_domain('example.com')  # noqa: SLF001
         self.assertTrue(is_valid)
         self.assertEqual(msg, '')
 
     def test_validate_domain_empty_string(self):
-        is_valid, msg = home_shared._validate_domain('')
+        is_valid, msg = home_shared._validate_domain('')  # noqa: SLF001
         self.assertFalse(is_valid)
         self.assertIn('required', msg.lower())
 
     def test_validate_domain_no_dot(self):
-        is_valid, msg = home_shared._validate_domain('example')
+        is_valid, msg = home_shared._validate_domain('example')  # noqa: SLF001
         self.assertFalse(is_valid)
         self.assertIn('single dot', msg.lower())
 
     def test_validate_domain_trailing_dot_format(self):
-        is_valid, msg = home_shared._validate_domain('example.')
+        is_valid, msg = home_shared._validate_domain('example.')  # noqa: SLF001
         self.assertFalse(is_valid)
 
     def test_validate_domain_subdomain(self):
@@ -326,23 +320,23 @@ class IdentityBuildingTests(unittest.TestCase):
 
 class AuthorizationNormalizationTests(unittest.TestCase):
     def test_normalize_authorization_with_bearer_prefix(self):
-        result = home_shared._normalize_authorization('Bearer token123')
+        result = home_shared._normalize_authorization('Bearer token123')  # noqa: SLF001
         self.assertEqual(result, 'Bearer token123')
 
     def test_normalize_authorization_without_prefix(self):
-        result = home_shared._normalize_authorization('token123')
+        result = home_shared._normalize_authorization('token123')  # noqa: SLF001
         self.assertEqual(result, 'Bearer token123')
 
     def test_normalize_authorization_empty_string(self):
-        result = home_shared._normalize_authorization('')
+        result = home_shared._normalize_authorization('')  # noqa: SLF001
         self.assertEqual(result, '')
 
     def test_normalize_authorization_whitespace_only(self):
-        result = home_shared._normalize_authorization('   ')
+        result = home_shared._normalize_authorization('   ')  # noqa: SLF001
         self.assertEqual(result, '')
 
     def test_normalize_authorization_case_insensitive_prefix(self):
-        result = home_shared._normalize_authorization('bearer token123')
+        result = home_shared._normalize_authorization('bearer token123')  # noqa: SLF001
         self.assertEqual(result, 'bearer token123')
 
 
@@ -353,17 +347,17 @@ class ProcessSubmissionTests(unittest.TestCase):
         os.environ['USERS_TABLE'] = 'users-table'
 
     def test_process_submission_invalid_domain_format(self):
-        domain, success, msg = home_shared._process_submission('invalid', 'user@example.com', 'PutItem')
+        domain, success, msg = home_shared._process_submission('invalid', 'user@example.com', 'PutItem')  # noqa: SLF001
         self.assertFalse(success)
         self.assertIn('single dot', msg.lower())
 
     def test_process_submission_unknown_email(self):
-        domain, success, msg = home_shared._process_submission('example.com', 'unknown', 'PutItem')
+        domain, success, msg = home_shared._process_submission('example.com', 'unknown', 'PutItem')  # noqa: SLF001
         self.assertFalse(success)
         self.assertIn('identity', msg.lower())
 
     def test_process_submission_empty_email(self):
-        domain, success, msg = home_shared._process_submission('example.com', '', 'PutItem')
+        domain, success, msg = home_shared._process_submission('example.com', '', 'PutItem')  # noqa: SLF001
         self.assertFalse(success)
 
     def test_process_submission_tld_not_found(self):
@@ -373,7 +367,7 @@ class ProcessSubmissionTests(unittest.TestCase):
 
         with patch.object(home_shared, '_get_env_table', side_effect=[mock_tld_table, mock_watchlist_table, mock_users_table]), \
                 patch.object(home_shared, '_tld_exists', return_value=False):
-            domain, success, msg = home_shared._process_submission('example.com', 'user@example.com', 'PutItem')
+            domain, success, msg = home_shared._process_submission('example.com', 'user@example.com', 'PutItem')  # noqa: SLF001
 
         self.assertFalse(success)
         self.assertIn('unknown top-level domain', msg.lower())
@@ -390,7 +384,7 @@ class ProcessSubmissionTests(unittest.TestCase):
                 patch.object(home_shared, '_get_watchlist_domain_count', return_value=0), \
                 patch.object(home_shared, '_watchlist_domain_exists', return_value=False), \
                 patch.object(home_shared, '_put_watchlist_domain') as put_domain:
-            domain, success, msg = home_shared._process_submission('example.com', 'user@example.com', 'PutItem')
+            domain, success, msg = home_shared._process_submission('example.com', 'user@example.com', 'PutItem')  # noqa: SLF001
 
         self.assertTrue(success)
         self.assertEqual(domain, 'example.com')
@@ -409,7 +403,7 @@ class ProcessSubmissionTests(unittest.TestCase):
                 patch.object(home_shared, '_get_watchlist_domain_count', return_value=1), \
                 patch.object(home_shared, '_watchlist_domain_exists', return_value=True), \
                 patch.object(home_shared, '_put_watchlist_domain') as put_domain:
-            domain, success, msg = home_shared._process_submission('example.com', 'user@example.com', 'PutItem')
+            domain, success, msg = home_shared._process_submission('example.com', 'user@example.com', 'PutItem')  # noqa: SLF001
 
         self.assertFalse(success)
         self.assertEqual(domain, 'example.com')
@@ -431,7 +425,7 @@ class ProcessSubmissionTests(unittest.TestCase):
                 patch.object(home_shared, '_get_watchlist_domain_count', return_value=2), \
                 patch.object(home_shared, '_watchlist_domain_exists', return_value=False), \
                 patch.object(home_shared, '_put_watchlist_domain') as put_domain:
-            domain, success, msg = home_shared._process_submission('example.com', 'user@example.com', 'PutItem')
+            domain, success, msg = home_shared._process_submission('example.com', 'user@example.com', 'PutItem')  # noqa: SLF001
 
         self.assertTrue(success)
         self.assertEqual(domain, 'example.com')
@@ -451,7 +445,7 @@ class ProcessSubmissionTests(unittest.TestCase):
                 patch.object(home_shared, '_get_watchlist_domain_count', return_value=2), \
             patch.object(home_shared, '_watchlist_domain_exists', return_value=False), \
                 patch.object(home_shared, '_put_watchlist_domain') as put_domain:
-            domain, success, msg = home_shared._process_submission('example.com', 'user@example.com', 'PutItem')
+            domain, success, msg = home_shared._process_submission('example.com', 'user@example.com', 'PutItem')  # noqa: SLF001
 
         self.assertFalse(success)
         self.assertEqual(domain, 'example.com')
@@ -474,7 +468,7 @@ class ProcessSubmissionTests(unittest.TestCase):
                 patch.object(home_shared, '_get_watchlist_domain_count', return_value=5), \
             patch.object(home_shared, '_watchlist_domain_exists', return_value=False), \
                 patch.object(home_shared, '_put_watchlist_domain') as put_domain:
-            domain, success, msg = home_shared._process_submission('example.com', 'user@example.com', 'PutItem')
+            domain, success, msg = home_shared._process_submission('example.com', 'user@example.com', 'PutItem')  # noqa: SLF001
 
         self.assertFalse(success)
         self.assertEqual(domain, 'example.com')
@@ -497,7 +491,7 @@ class ProcessSubmissionTests(unittest.TestCase):
                 patch.object(home_shared, '_get_watchlist_domain_count', return_value=100), \
                 patch.object(home_shared, '_watchlist_domain_exists', return_value=False), \
                 patch.object(home_shared, '_put_watchlist_domain') as put_domain:
-            domain, success, msg = home_shared._process_submission('example.com', 'user@example.com', 'PutItem')
+            domain, success, msg = home_shared._process_submission('example.com', 'user@example.com', 'PutItem')  # noqa: SLF001
 
         self.assertTrue(success)
         self.assertEqual(domain, 'example.com')
@@ -523,7 +517,7 @@ class ProcessSubmissionTests(unittest.TestCase):
                 patch.object(home_shared, '_watchlist_domain_exists', return_value=False), \
                 patch.object(home_shared, '_put_watchlist_domain'), \
                 patch.object(home_shared, '_delete_watchlist_domain') as delete_domain:
-            domain, success, msg = home_shared._process_submission('example.com', 'user@example.com', 'PutItem')
+            domain, success, msg = home_shared._process_submission('example.com', 'user@example.com', 'PutItem')  # noqa: SLF001
 
         # Should fail because post-check detected violation (count 2 exceeds limit 1)
         self.assertFalse(success)
@@ -544,7 +538,7 @@ class ProcessSubmissionTests(unittest.TestCase):
                 patch.object(home_shared, '_get_watchlist_domain_count', return_value=1), \
             patch.object(home_shared, '_watchlist_domain_exists', return_value=False), \
                 patch.object(home_shared, '_put_watchlist_domain') as put_domain:
-            domain, success, msg = home_shared._process_submission('example.com', 'user@example.com', 'PutItem')
+            domain, success, msg = home_shared._process_submission('example.com', 'user@example.com', 'PutItem')  # noqa: SLF001
 
         # Should reject because new user + existing domain = at limit
         self.assertFalse(success)
@@ -562,7 +556,7 @@ class ProcessSubmissionTests(unittest.TestCase):
         with patch.object(home_shared, '_get_env_table', side_effect=[mock_tld_table, mock_watchlist_table, mock_users_table]), \
                 patch.object(home_shared, '_tld_exists', return_value=True), \
                 patch.object(home_shared, '_delete_watchlist_domain') as delete_domain:
-            domain, success, msg = home_shared._process_submission('example.com', 'user@example.com', 'DeleteItem')
+            domain, success, msg = home_shared._process_submission('example.com', 'user@example.com', 'DeleteItem')  # noqa: SLF001
 
         self.assertTrue(success)
         self.assertEqual(domain, 'example.com')
@@ -577,7 +571,7 @@ class ProcessSubmissionTests(unittest.TestCase):
                 patch.object(home_shared, '_tld_exists', return_value=True), \
                 patch.object(home_shared, '_watchlist_domain_exists', return_value=False), \
                 patch.object(home_shared, '_delete_watchlist_domain') as delete_domain:
-            domain, success, msg = home_shared._process_submission('example.com', 'user@example.com', 'DeleteItem')
+            domain, success, msg = home_shared._process_submission('example.com', 'user@example.com', 'DeleteItem')  # noqa: SLF001
 
         self.assertFalse(success)
         self.assertEqual(domain, 'example.com')
@@ -595,7 +589,7 @@ class ProcessSubmissionTests(unittest.TestCase):
                 patch.object(home_shared, '_get_watchlist_domain_count', return_value=5), \
                 patch.object(home_shared, '_watchlist_domain_exists', return_value=True), \
                 patch.object(home_shared, '_delete_watchlist_domain') as delete_domain:
-            domain, success, msg = home_shared._process_submission('example.com', 'user@example.com', 'DeleteItem')
+            domain, success, msg = home_shared._process_submission('example.com', 'user@example.com', 'DeleteItem')  # noqa: SLF001
 
         self.assertTrue(success)
         self.assertEqual(domain, 'example.com')
@@ -608,7 +602,7 @@ class WatchlistDomainCountTests(unittest.TestCase):
         watchlist_table = Mock()
 
         with patch.object(home_shared, '_list_watchlist_domains', return_value=['alpha.com', 'beta.com']):
-            count = home_shared._get_watchlist_domain_count(watchlist_table, 'user@example.com')
+            count = home_shared._get_watchlist_domain_count(watchlist_table, 'user@example.com')  # noqa: SLF001
 
         self.assertEqual(count, 2)
         watchlist_table.query.assert_not_called()
@@ -618,7 +612,7 @@ class WatchlistDomainCountTests(unittest.TestCase):
         watchlist_table.query.return_value = {'Count': '3'}
 
         with patch.object(home_shared, '_list_watchlist_domains', side_effect=TypeError('boom')):
-            count = home_shared._get_watchlist_domain_count(watchlist_table, 'user@example.com')
+            count = home_shared._get_watchlist_domain_count(watchlist_table, 'user@example.com')  # noqa: SLF001
 
         self.assertEqual(count, 3)
         watchlist_table.query.assert_called_once()
@@ -629,7 +623,7 @@ class UserMonitorsCountTests(unittest.TestCase):
         users_table = Mock()
 
         with patch.object(home_shared, '_query_user_record', return_value={'monitors': Decimal('2')}):
-            count = home_shared._get_user_monitors_count(users_table, 'user@example.com')
+            count = home_shared._get_user_monitors_count(users_table, 'user@example.com')  # noqa: SLF001
 
         self.assertEqual(count, 2)
 
@@ -645,7 +639,7 @@ class UserMonitorsCountTests(unittest.TestCase):
                 patch.object(home_shared, '_get_watchlist_domain_count', return_value=1), \
             patch.object(home_shared, '_watchlist_domain_exists', return_value=False), \
                 patch.object(home_shared, '_put_watchlist_domain') as put_domain:
-            domain, success, msg = home_shared._process_submission('example.com', 'user@example.com', 'PutItem')
+            domain, success, msg = home_shared._process_submission('example.com', 'user@example.com', 'PutItem')  # noqa: SLF001
 
         self.assertFalse(success)
         self.assertEqual(domain, 'example.com')
@@ -656,40 +650,40 @@ class UserMonitorsCountTests(unittest.TestCase):
 
 class RenderFormTests(unittest.TestCase):
     def test_render_form_with_empty_domains(self):
-        html = home_shared._render_form('token', {'email': 'user@example.com', 'region': 'us-east-1'}, [], set())
+        html = home_shared._render_form('token', {'email': 'user@example.com', 'region': 'us-east-1'}, [], set())  # noqa: SLF001
         self.assertIn('Gone Fishing!', html)
         self.assertIn('user@example.com', html)
         self.assertNotIn('us-east-1', html)
         self.assertIn('Empty!', html)
 
     def test_render_form_with_domains(self):
-        html = home_shared._render_form('token', {'email': 'user@example.com', 'region': 'us-east-1'}, ['example.com'], set())
+        html = home_shared._render_form('token', {'email': 'user@example.com', 'region': 'us-east-1'}, ['example.com'], set())  # noqa: SLF001
         self.assertIn('example.com', html)
 
     def test_render_form_with_matched_slds_highlights(self):
-        html = home_shared._render_form('token', {'email': 'user@example.com', 'region': 'us-east-1'}, ['example.com', 'test.com'], {'example'})
+        html = home_shared._render_form('token', {'email': 'user@example.com', 'region': 'us-east-1'}, ['example.com', 'test.com'], {'example'})  # noqa: SLF001
         self.assertIn('matched-domain', html)
 
     def test_render_form_html_escaping(self):
-        html = home_shared._render_form('token', {'email': '<script>alert("xss")</script>', 'region': 'us-east-1'}, [], set())
+        html = home_shared._render_form('token', {'email': '<script>alert("xss")</script>', 'region': 'us-east-1'}, [], set())  # noqa: SLF001
         self.assertIn('<strong>Email:</strong> &lt;script&gt;', html)
         self.assertIn('&lt;script&gt;alert(&quot;xss&quot;)&lt;/script&gt;', html)
 
     def test_render_form_none_domains_defaults_to_empty(self):
-        html = home_shared._render_form('token', {'email': 'user@example.com', 'region': 'us-east-1'}, None, None)
+        html = home_shared._render_form('token', {'email': 'user@example.com', 'region': 'us-east-1'}, None, None)  # noqa: SLF001
         self.assertIn('Gone Fishing!', html)
         self.assertIn('Empty!', html)
 
     def test_render_form_uses_contains_for_sld_matches(self):
-        html = home_shared._render_form('token', {'email': 'user@example.com', 'region': 'us-east-1'}, ['phreeesia.com'], {'phreeesia'})
+        html = home_shared._render_form('token', {'email': 'user@example.com', 'region': 'us-east-1'}, ['phreeesia.com'], {'phreeesia'})  # noqa: SLF001
         self.assertIn('matched-domain', html)
 
     def test_render_form_includes_refresh_button(self):
-        html = home_shared._render_form('token', {'email': 'user@example.com', 'region': 'us-east-1'}, ['example.com'], set())
+        html = home_shared._render_form('token', {'email': 'user@example.com', 'region': 'us-east-1'}, ['example.com'], set())  # noqa: SLF001
         self.assertIn('refreshCurrentView(event)', html)
 
     def test_render_form_toolbar_button_order_help_refresh_logoff(self):
-        html = home_shared._render_form('token', {'email': 'user@example.com', 'region': 'us-east-1'}, ['example.com'], set())
+        html = home_shared._render_form('token', {'email': 'user@example.com', 'region': 'us-east-1'}, ['example.com'], set())  # noqa: SLF001
         help_index = html.index('toggleHelp()')
         refresh_index = html.index('refreshCurrentView(event)')
         logoff_index = html.index('logOff()')
@@ -697,21 +691,21 @@ class RenderFormTests(unittest.TestCase):
         self.assertLess(refresh_index, logoff_index)
 
     def test_render_form_includes_refresh_current_view_logic(self):
-        html = home_shared._render_form('token', {'email': 'user@example.com', 'region': 'us-east-1'}, ['example.com'], set())
+        html = home_shared._render_form('token', {'email': 'user@example.com', 'region': 'us-east-1'}, ['example.com'], set())  # noqa: SLF001
         self.assertIn('async function refreshCurrentView(event)', html)
         self.assertIn("if (activeView.name === 'domain' && activeView.domain)", html)
 
     def test_render_form_refresh_error_banner_is_present(self):
-        html = home_shared._render_form('token', {'email': 'user@example.com', 'region': 'us-east-1'}, ['example.com'], set())
+        html = home_shared._render_form('token', {'email': 'user@example.com', 'region': 'us-east-1'}, ['example.com'], set())  # noqa: SLF001
         self.assertIn('refresh-error', html)
 
     def test_render_form_fetch_uses_abort_controller(self):
-        html = home_shared._render_form('token', {'email': 'user@example.com', 'region': 'us-east-1'}, ['example.com'], set())
+        html = home_shared._render_form('token', {'email': 'user@example.com', 'region': 'us-east-1'}, ['example.com'], set())  # noqa: SLF001
         self.assertIn('new AbortController()', html)
         self.assertIn('domainSectionsAbortController', html)
 
     def test_render_form_fetch_ignores_stale_response(self):
-        html = home_shared._render_form('token', {'email': 'user@example.com', 'region': 'us-east-1'}, ['example.com'], set())
+        html = home_shared._render_form('token', {'email': 'user@example.com', 'region': 'us-east-1'}, ['example.com'], set())  # noqa: SLF001
         self.assertIn('if (domainSectionsAbortController !== requestController) {', html)
         self.assertIn('if (domainPermutationsAbortController !== requestController) {', html)
 
@@ -727,41 +721,41 @@ class RenderFormTests(unittest.TestCase):
 
     def test_render_form_logoff_uses_auth_logout_route(self):
         with patch.object(home_shared, 'LOGOUT_ENDPOINT', 'https://hello.dev.osint.4n6ir.com/logout'):
-            html = home_shared._render_form('token', {'email': 'user@example.com', 'region': 'us-east-1'}, ['example.com'], set())
+            html = home_shared._render_form('token', {'email': 'user@example.com', 'region': 'us-east-1'}, ['example.com'], set())  # noqa: SLF001
         self.assertIn('window.location.assign("https://hello.dev.osint.4n6ir.com/auth?action=logout")', html)
 
 
 class RenderResultTests(unittest.TestCase):
     def test_render_result_success_submission(self):
-        html = home_shared._render_result('Domain saved', success=True, authorization_header='token', operation='submission')
+        html = home_shared._render_result('Domain saved', success=True, authorization_header='token', operation='submission')  # noqa: SLF001
         self.assertIn('Submission Successful', html)
         self.assertIn('Domain saved', html)
         self.assertIn('#166534', html)
 
     def test_render_result_failure_submission(self):
-        html = home_shared._render_result('Invalid domain', success=False, authorization_header='token', operation='submission')
+        html = home_shared._render_result('Invalid domain', success=False, authorization_header='token', operation='submission')  # noqa: SLF001
         self.assertIn('Submission Failed', html)
         self.assertIn('Invalid domain', html)
         self.assertIn('#b42318', html)
 
     def test_render_result_success_deletion(self):
-        html = home_shared._render_result('example.com', success=True, authorization_header='token', operation='deletion')
+        html = home_shared._render_result('example.com', success=True, authorization_header='token', operation='deletion')  # noqa: SLF001
         self.assertIn('Deletion Successful', html)
 
     def test_render_result_failure_deletion(self):
-        html = home_shared._render_result('Error', success=False, authorization_header='token', operation='deletion')
+        html = home_shared._render_result('Error', success=False, authorization_header='token', operation='deletion')  # noqa: SLF001
         self.assertIn('Deletion Failed', html)
 
     def test_render_result_html_escaping(self):
-        html = home_shared._render_result('<script>alert("xss")</script>', success=True, authorization_header='token')
+        html = home_shared._render_result('<script>alert("xss")</script>', success=True, authorization_header='token')  # noqa: SLF001
         self.assertIn('&lt;script&gt;alert(&quot;xss&quot;)&lt;/script&gt;', html)
 
     def test_render_result_success_submission_hides_refresh_button(self):
-        html = home_shared._render_result('Domain saved', success=True, authorization_header='token')
+        html = home_shared._render_result('Domain saved', success=True, authorization_header='token')  # noqa: SLF001
         self.assertNotIn('<button class="refresh-button" type="button" title="Refresh Data" onclick="refreshCurrentView(event)">↺</button>', html)
 
     def test_render_result_gohome_does_not_force_api_navigation_on_failure(self):
-        html = home_shared._render_result('Invalid domain', success=False, authorization_header='token')
+        html = home_shared._render_result('Invalid domain', success=False, authorization_header='token')  # noqa: SLF001
         self.assertIn("console.error('Failed to load home view.'", html)
         self.assertIn('function showRefreshError(message) {', html)
         self.assertIn("showRefreshError('Failed to load home view. Please try again.');", html)
@@ -774,7 +768,7 @@ class RenderResultTests(unittest.TestCase):
 
     def test_render_result_logoff_uses_auth_logout_route(self):
         with patch.object(home_shared, 'LOGOUT_ENDPOINT', 'https://hello.dev.osint.4n6ir.com/logout'):
-            html = home_shared._render_result('Invalid domain', success=False, authorization_header='token')
+            html = home_shared._render_result('Invalid domain', success=False, authorization_header='token')  # noqa: SLF001
         self.assertIn('window.location.assign("https://hello.dev.osint.4n6ir.com/auth?action=logout")', html)
 
 
@@ -784,28 +778,28 @@ class FetchUserIdentityTests(unittest.TestCase):
         home_shared.IDENTITY_CACHE.clear()
 
     def test_fetch_user_identity_no_authorization(self):
-        identity = home_shared._fetch_user_identity('')
+        identity = home_shared._fetch_user_identity('')  # noqa: SLF001
         self.assertEqual(identity['email'], 'unknown')
         self.assertEqual(identity['region'], 'us-east-1')
 
     def test_fetch_user_identity_cached_entry(self):
         token = 'Bearer test-token'
         cached_identity = {'email': 'cached@example.com', 'region': 'us-west-2'}
-        home_shared.IDENTITY_CACHE['Bearer test-token'] = (time.time(), cached_identity)
+        home_shared.IDENTITY_CACHE['Bearer test-token'] = (time.time(), cached_identity)  # noqa: SLF001
 
         with patch.object(home_shared, '_normalize_authorization', return_value='Bearer test-token'):
-            identity = home_shared._fetch_user_identity(token)
+            identity = home_shared._fetch_user_identity(token)  # noqa: SLF001
 
         self.assertEqual(identity['email'], 'cached@example.com')
 
     def test_fetch_user_identity_expired_cache(self):
         token = 'Bearer test-token'
         old_time = time.time() - (home_shared.IDENTITY_CACHE_TTL_SECONDS + 10)
-        home_shared.IDENTITY_CACHE['Bearer test-token'] = (old_time, {'email': 'old@example.com'})
+        home_shared.IDENTITY_CACHE['Bearer test-token'] = (old_time, {'email': 'old@example.com'})  # noqa: SLF001
 
         with patch.object(home_shared, '_normalize_authorization', return_value='Bearer test-token'), \
                 patch.object(home_shared, '_decode_jwt_payload', return_value={}):
-            identity = home_shared._fetch_user_identity(token)
+            identity = home_shared._fetch_user_identity(token)  # noqa: SLF001
 
         self.assertEqual(identity['email'], 'unknown')
 
@@ -824,7 +818,7 @@ class FetchUserIdentityTests(unittest.TestCase):
         with patch.object(home_shared, '_normalize_authorization', return_value=normalized_token), \
             patch.object(home_shared, 'HTTP_SESSION', mock_session):
             home_shared.USER_INFO_ENDPOINT = 'https://userinfo'
-            identity = home_shared._fetch_user_identity(token)
+            identity = home_shared._fetch_user_identity(token)  # noqa: SLF001
 
         self.assertEqual(identity['email'], 'http@example.com')
         self.assertEqual(identity['region'], 'eu-west-1')
@@ -842,7 +836,7 @@ class FetchUserIdentityTests(unittest.TestCase):
             patch.object(home_shared, 'HTTP_SESSION', mock_session), \
                 patch.object(home_shared, '_decode_jwt_payload', return_value={'region': 'ap-south-1'}):
             home_shared.USER_INFO_ENDPOINT = 'https://userinfo'
-            identity = home_shared._fetch_user_identity(token)
+            identity = home_shared._fetch_user_identity(token)  # noqa: SLF001
 
         self.assertEqual(identity['email'], 'unknown')
         self.assertEqual(identity['region'], 'ap-south-1')
@@ -850,63 +844,63 @@ class FetchUserIdentityTests(unittest.TestCase):
 
 class TableNameResolutionTests(unittest.TestCase):
     def test_table_name_from_env_arn_format(self):
-        result = home_shared._table_name_from_env('arn:aws:dynamodb:us-east-1:123456789012:table/my-table')
+        result = home_shared._table_name_from_env('arn:aws:dynamodb:us-east-1:123456789012:table/my-table')  # noqa: SLF001
         self.assertEqual(result, 'my-table')
 
     def test_table_name_from_env_plain_name(self):
-        result = home_shared._table_name_from_env('my-table')
+        result = home_shared._table_name_from_env('my-table')  # noqa: SLF001
         self.assertEqual(result, 'my-table')
 
     def test_table_name_from_env_empty_string(self):
-        result = home_shared._table_name_from_env('')
+        result = home_shared._table_name_from_env('')  # noqa: SLF001
         self.assertEqual(result, '')
 
     def test_table_name_from_env_non_string(self):
-        result = home_shared._table_name_from_env(None)
+        result = home_shared._table_name_from_env(None)  # noqa: SLF001
         self.assertEqual(result, '')
-        result = home_shared._table_name_from_env(123)
+        result = home_shared._table_name_from_env(123)  # noqa: SLF001
         self.assertEqual(result, '')
 
     def test_resolve_table_identifiers_single_env_key(self):
         with patch.dict(os.environ, {'TABLE_NAME': 'my-table'}):
-            result = home_shared._resolve_table_identifiers('TABLE_NAME')
+            result = home_shared._resolve_table_identifiers('TABLE_NAME')  # noqa: SLF001
         self.assertIn('my-table', result)
 
     def test_resolve_table_identifiers_multiple_env_keys(self):
         with patch.dict(os.environ, {'TABLE1': 'table-one', 'TABLE2': 'table-two'}):
-            result = home_shared._resolve_table_identifiers('TABLE1', 'TABLE2')
+            result = home_shared._resolve_table_identifiers('TABLE1', 'TABLE2')  # noqa: SLF001
         self.assertIn('table-one', result)
         self.assertIn('table-two', result)
 
     def test_resolve_table_identifiers_nonexistent_env_key(self):
-        result = home_shared._resolve_table_identifiers('NONEXISTENT_KEY')
+        result = home_shared._resolve_table_identifiers('NONEXISTENT_KEY')  # noqa: SLF001
         self.assertEqual(result, [])
 
 
 class SanitizationTests(unittest.TestCase):
     def test_sanitize_event_for_logging_removes_authorization(self):
         event = {'authorization': 'Bearer secret-token', 'body': 'data'}
-        sanitized = home_shared._sanitize_event_for_logging(event)
+        sanitized = home_shared._sanitize_event_for_logging(event)  # noqa: SLF001
         self.assertEqual(sanitized['authorization'], '***')
         self.assertEqual(sanitized['body'], 'data')
 
     def test_sanitize_event_for_logging_removes_authorization_header(self):
         event = {'headers': {'Authorization': 'Bearer secret', 'Content-Type': 'application/json'}}
-        sanitized = home_shared._sanitize_event_for_logging(event)
+        sanitized = home_shared._sanitize_event_for_logging(event)  # noqa: SLF001
         self.assertEqual(sanitized['headers']['Authorization'], '***')
         self.assertEqual(sanitized['headers']['Content-Type'], 'application/json')
 
     def test_sanitize_event_for_logging_non_dict_ignored(self):
-        result = home_shared._sanitize_event_for_logging('not-a-dict')
+        result = home_shared._sanitize_event_for_logging('not-a-dict')  # noqa: SLF001
         self.assertEqual(result, 'not-a-dict')
 
 
 class DomainSectionsTests(unittest.TestCase):
     def test_invalid_domain_returns_empty_sections(self):
-        self.assertEqual(GET_DOMAIN_SECTIONS('invalid-domain'), {})
+        self.assertEqual(GET_DOMAIN_SECTIONS('invalid-domain'), {})  # noqa: SLF001
 
     def test_valid_domain_returns_empty_structured_sections(self):
-        sections = GET_DOMAIN_SECTIONS('example.com')
+        sections = GET_DOMAIN_SECTIONS('example.com')  # noqa: SLF001
         self.assertIn('suspect', sections)
         self.assertIn('newRegistrations', sections)
         self.assertIn('expiredRegistrations', sections)
@@ -936,19 +930,19 @@ class PermutationAndPossibilityTests(unittest.TestCase):
         table.get_item.return_value = response
 
         with patch.object(home_shared, '_get_env_table', return_value=table):
-            values = home_shared._get_domain_permutations('example.com', 'user@example.com')
+            values = home_shared._get_domain_permutations('example.com', 'user@example.com')  # noqa: SLF001
 
         self.assertEqual(values, ['a', 'b', 'c', 'legacy1', 'legacy2', 'legacy3'])
 
     def test_get_domain_permutations_invalid_domain_returns_empty(self):
-        self.assertEqual(home_shared._get_domain_permutations('invalid', 'user@example.com'), [])
+        self.assertEqual(home_shared._get_domain_permutations('invalid', 'user@example.com'), [])  # noqa: SLF001
 
     def test_get_permutation_count_prefers_count_field(self):
         table = Mock()
         table.get_item.return_value = {'Item': {'count': '7'}}
 
         with patch.object(home_shared, '_get_env_table', return_value=table):
-            count = home_shared._get_permutation_count('example.com', 'user@example.com')
+            count = home_shared._get_permutation_count('example.com', 'user@example.com')  # noqa: SLF001
 
         self.assertEqual(count, 7)
 
@@ -964,110 +958,9 @@ class PermutationAndPossibilityTests(unittest.TestCase):
         }
 
         with patch.object(home_shared, '_get_env_table', return_value=table):
-            count = home_shared._get_permutation_count('example.com', 'user@example.com')
+            count = home_shared._get_permutation_count('example.com', 'user@example.com')  # noqa: SLF001
 
         self.assertEqual(count, 2)
-
-    def test_get_domain_possibilities_queries_by_pk_and_sk_prefix(self):
-        with patch.object(home_shared, '_resolve_exact_table_identifier', return_value=['possibilities']), \
-                patch.object(home_shared, '_table_name_from_env', return_value=''), \
-                patch.object(home_shared.DYNAMODB_CLIENT, 'query', return_value={
-                    'Items': [
-                        {'sk': {'S': 'OSINT#example#example.alpha.com'}},
-                        {'name': {'S': 'example.beta.com'}},
-                        {'host': {'S': 'example.beta.com'}},
-                    ]
-                }) as query:
-            possibilities = home_shared._get_domain_possibilities('example.com')
-
-        self.assertEqual(possibilities, ['example.alpha.com', 'example.beta.com'])
-        self.assertEqual(query.call_count, 1)
-        _, kwargs = query.call_args
-        self.assertEqual(kwargs['KeyConditionExpression'], 'pk = :pk AND begins_with(sk, :sk)')
-        self.assertEqual(kwargs['ExpressionAttributeValues'][':pk']['S'], 'OSINT#')
-        self.assertEqual(kwargs['ExpressionAttributeValues'][':sk']['S'], 'OSINT#example#')
-
-    def test_get_domain_possibilities_supports_string_set_values(self):
-        with patch.object(home_shared, '_resolve_exact_table_identifier', return_value=['possibilities']), \
-                patch.object(home_shared, '_table_name_from_env', return_value=''), \
-                patch.object(home_shared.DYNAMODB_CLIENT, 'query', return_value={
-                    'Items': [
-                        {
-                            'pk': {'S': 'OSINT#'},
-                            'sk': {'S': 'OSINT#example#'},
-                            'possibilities': {'SS': ['example.login.com', 'example.secure.com']},
-                        }
-                    ]
-                }):
-            possibilities = home_shared._get_domain_possibilities('example.com')
-
-        self.assertEqual(possibilities, ['example.login.com', 'example.secure.com'])
-
-    def test_get_domain_possibilities_supports_single_string_value(self):
-        with patch.object(home_shared, '_resolve_exact_table_identifier', return_value=['possibilities']), \
-                patch.object(home_shared, '_table_name_from_env', return_value=''), \
-                patch.object(home_shared.DYNAMODB_CLIENT, 'query', return_value={
-                    'Items': [
-                        {
-                            'pk': {'S': 'OSINT#'},
-                            'sk': {'S': 'OSINT#example#single'},
-                            'domain': {'S': 'example.portal.com'},
-                        }
-                    ]
-                }):
-            possibilities = home_shared._get_domain_possibilities('example.com')
-
-        self.assertEqual(possibilities, ['example.portal.com'])
-
-    def test_get_domain_possibilities_supports_anchor_row_list_values(self):
-        with patch.object(home_shared, '_resolve_exact_table_identifier', return_value=['arn:aws:dynamodb:us-east-1:111111111111:table/possibilities']), \
-                patch.object(home_shared, '_table_name_from_env', return_value=''), \
-                patch.object(home_shared.DYNAMODB_CLIENT, 'query', return_value={
-                    'Items': [
-                        {
-                            'pk': {'S': 'OSINT#'},
-                            'sk': {'S': 'OSINT#example#'},
-                            'poss': {'L': [{'S': 'example.login.com'}, {'S': 'example.secure.net'}]},
-                        }
-                    ]
-                }) as query:
-            possibilities = home_shared._get_domain_possibilities('example.com')
-
-        self.assertEqual(possibilities, ['example.login.com', 'example.secure.net'])
-        self.assertEqual(query.call_count, 1)
-
-    def test_get_domain_possibilities_ignores_bare_labels(self):
-        with patch.object(home_shared, '_resolve_exact_table_identifier', return_value=['possibilities']), \
-                patch.object(home_shared, '_table_name_from_env', return_value=''), \
-                patch.object(home_shared.DYNAMODB_CLIENT, 'query', return_value={
-                    'Items': [
-                        {
-                            'pk': {'S': 'OSINT#'},
-                            'sk': {'S': 'OSINT#example#'},
-                            'poss': {'L': [{'S': 'portal'}, {'S': 'secure'}]},
-                        }
-                    ]
-                }):
-            possibilities = home_shared._get_domain_possibilities('example.com')
-
-        self.assertEqual(possibilities, [])
-
-    def test_get_domain_possibilities_queries_using_arn_identifier(self):
-        table_arn = 'arn:aws:dynamodb:us-east-1:123456789012:table/possibilities'
-        with patch.object(home_shared, '_resolve_exact_table_identifier', return_value=[table_arn]), \
-                patch.object(home_shared, '_table_name_from_env', return_value=''), \
-                patch.object(home_shared.DYNAMODB_CLIENT, 'query', return_value={
-                    'Items': [
-                        {'domain': {'S': 'example.alpha.com'}},
-                        {'fqdn': {'S': 'example.beta.com'}},
-                    ]
-                }) as query:
-            possibilities = home_shared._get_domain_possibilities('example.com')
-
-        self.assertEqual(possibilities, ['example.alpha.com', 'example.beta.com'])
-        _, kwargs = query.call_args
-        self.assertEqual(kwargs['TableName'], table_arn)
-
 
 if __name__ == '__main__':
     unittest.main()

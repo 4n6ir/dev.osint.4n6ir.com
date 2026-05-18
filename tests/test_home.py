@@ -1,10 +1,13 @@
+# pyright: reportPrivateUsage=none, reportUnusedVariable=none
+# pylint: disable=protected-access,unused-variable
+
 import json
 import os
 import unittest
 from decimal import Decimal
 from unittest.mock import patch
 
-# pyright: reportPrivateUsage=false, reportUnusedParameter=false
+# pyright: reportPrivateUsage=none, reportUnusedVariable=none, reportUnusedParameter=none
 
 
 os.environ.setdefault('AWS_EC2_METADATA_DISABLED', 'true')
@@ -18,7 +21,6 @@ class HomeHandlerTests(unittest.TestCase):
     def setUp(self):
         os.environ['WATCHLIST_TABLE'] = 'watchlist'
         os.environ['DOMAINS_TABLE'] = 'domains'
-        os.environ['POSSIBILITIES_TABLE'] = 'domains'
         os.environ['TLD_TABLE'] = 'tld'
         os.environ['USERS_TABLE'] = 'users'
         os.environ['SUBSCRIPTION_TABLE'] = 'subscription'
@@ -76,7 +78,6 @@ class HomeHandlerTests(unittest.TestCase):
                         'pk': 'OSINT#',
                         'sk': 'OSINT#DM#user@example.com#',
                         'email': 'user@example.com',
-                        'subscription': 'Domains Monitor',
                         'status': 'paid',
                         'license': 'Pro',
                         'ttl': 1803135900,
@@ -119,7 +120,6 @@ class HomeHandlerTests(unittest.TestCase):
                         'pk': 'OSINT#',
                         'sk': 'OSINT#DM#user@example.com#',
                         'email': 'user@example.com',
-                        'subscription': 'Domains Monitor',
                         'status': 'paid',
                         'license': 'Pro',
                         'ttl': Decimal('1803135900'),
@@ -135,6 +135,49 @@ class HomeHandlerTests(unittest.TestCase):
         self.assertIn('✓ ACTIVE', response['body'])
         self.assertIn('Domains Monitor', response['body'])
 
+    def test_get_request_renders_active_domains_monitor_subscription_when_item_uses_domains_monitor_email(self):
+        event = {
+            'requestContext': {
+                'http': {
+                    'method': 'GET'
+                }
+            },
+            'headers': {
+                'Authorization': 'test-token'
+            },
+        }
+
+        class WatchlistTable:
+            def query(self, **_kwargs):
+                return {'Items': [{'domain': 'example.com'}]}
+
+        class UsersTable:
+            def query(self, **_kwargs):
+                return {'Items': []}
+
+        class SubscriptionTable:
+            def get_item(self, **_kwargs):
+                return {
+                    'Item': {
+                        'pk': 'OSINT#',
+                        'sk': 'OSINT#DM#user@example.com#',
+                        'domains_monitor_email': 'formyorders@mac.com',
+                        'cognito_email': 'user@example.com',
+                        'status': 'paid',
+                        'license': 'Pro',
+                        'ttl': 1803135900,
+                    }
+                }
+
+        with patch.object(home, '_fetch_user_identity', return_value={'email': 'user@example.com', 'region': 'use1'}), \
+                patch.object(home, '_get_env_table', side_effect=[WatchlistTable(), UsersTable(), SubscriptionTable()]), \
+                patch.object(home, '_get_matched_slds', return_value={'example'}):
+            response = home.handle_request(event, None)
+
+        self.assertEqual(response['statusCode'], 200)
+        self.assertIn('✓ ACTIVE', response['body'])
+        self.assertIn('<strong>Email:</strong> formyorders@mac.com', response['body'])
+
     def test_post_get_domain_sections_success(self):
         event = {
             'requestContext': {'http': {'method': 'POST'}},
@@ -145,9 +188,11 @@ class HomeHandlerTests(unittest.TestCase):
         expected_sections = {'suspect': {'openSourceIntelligence': [], 'domainsMonitorSubscription': []}}
 
         with patch.object(home, '_fetch_user_identity', return_value={'email': 'user@example.com'}), \
+            patch.object(home, '_get_env_table', return_value=object()), \
+            patch.object(home, '_get_domains_monitor_subscription', return_value={'email': 'user@example.com'}), \
             patch.object(home, '_get_domain_sections', return_value=expected_sections), \
             patch.object(home, '_get_permutation_count', return_value=7), \
-            patch.object(home, '_get_possibility_count', return_value=5):
+            patch.object(home, '_get_domain_count', return_value=11):
             response = home.handle_request(event, None)
 
         payload = json.loads(response['body'])
@@ -155,19 +200,67 @@ class HomeHandlerTests(unittest.TestCase):
         self.assertEqual(response['headers']['Content-Type'], 'application/json; charset=utf-8')
         self.assertEqual(payload['sections'], expected_sections)
         self.assertEqual(payload['permutations'], 7)
-        self.assertEqual(payload['possibilities'], 5)
+        self.assertEqual(payload['domains'], 11)
 
-    def test_post_get_domain_possibilities_failure_falls_back(self):
+    def test_post_get_domain_domains_failure_falls_back(self):
         event = {
             'requestContext': {'http': {'method': 'POST'}},
-            'body': json.dumps({'action': 'GetDomainPossibilities', 'entry': 'example.com'}),
+            'body': json.dumps({'action': 'GetDomainDomains', 'entry': 'example.com'}),
         }
 
-        with patch.object(home, '_get_domain_possibilities', side_effect=TypeError('boom')):
+        with patch.object(home, '_get_domain_domains', side_effect=TypeError('boom')):
             response = home.handle_request(event, None)
 
         payload = json.loads(response['body'])
-        self.assertEqual(payload['possibilities'], [])
+        self.assertEqual(payload['domains'], [])
+
+    def test_post_get_domain_sections_without_subscription_hides_domains_monitor_views(self):
+        event = {
+            'requestContext': {'http': {'method': 'POST'}},
+            'headers': {'Authorization': 'token'},
+            'body': json.dumps({'action': 'GetDomainSections', 'entry': 'example.com'}),
+        }
+
+        with patch.object(home, '_fetch_user_identity', return_value={'email': 'user@example.com'}), \
+            patch.object(home, '_get_env_table', return_value=object()), \
+            patch.object(home, '_get_domains_monitor_subscription', return_value={}), \
+            patch.object(home, '_get_domain_sections', return_value={
+                'suspect': {
+                    'openSourceIntelligence': ['osint.example.com'],
+                    'domainsMonitorSubscription': ['should-hide.example.com'],
+                },
+                'newRegistrations': {'daily': ['new.example.com'], 'weekly': [], 'monthly': []},
+                'expiredRegistrations': {'daily': ['old.example.com'], 'weekly': [], 'monthly': []},
+            }), \
+            patch.object(home, '_get_permutation_count', return_value=7), \
+            patch.object(home, '_get_domain_count', return_value=11):
+            response = home.handle_request(event, None)
+
+        payload = json.loads(response['body'])
+        self.assertEqual(payload['domains'], 0)
+        self.assertEqual(payload['permutations'], 7)
+        self.assertTrue(payload['sections'].get('_noDomainsMonitor'))
+        self.assertEqual(payload['sections']['suspect']['openSourceIntelligence'], ['osint.example.com'])
+        self.assertEqual(payload['sections']['suspect']['domainsMonitorSubscription'], [])
+        self.assertEqual(payload['sections']['newRegistrations'], {'daily': [], 'weekly': [], 'monthly': []})
+        self.assertEqual(payload['sections']['expiredRegistrations'], {'daily': [], 'weekly': [], 'monthly': []})
+
+    def test_post_get_domain_domains_without_subscription_returns_empty(self):
+        event = {
+            'requestContext': {'http': {'method': 'POST'}},
+            'headers': {'Authorization': 'token'},
+            'body': json.dumps({'action': 'GetDomainDomains', 'entry': 'example.com'}),
+        }
+
+        with patch.object(home, '_fetch_user_identity', return_value={'email': 'user@example.com'}), \
+            patch.object(home, '_get_env_table', return_value=object()), \
+            patch.object(home, '_get_domains_monitor_subscription', return_value={}), \
+            patch.object(home, '_get_domain_domains') as get_domain_domains:
+            response = home.handle_request(event, None)
+
+        payload = json.loads(response['body'])
+        self.assertEqual(payload['domains'], [])
+        get_domain_domains.assert_not_called()
 
     def test_post_put_item_failure_renders_failure_message(self):
         event = {
@@ -229,6 +322,7 @@ class HomeHandlerTests(unittest.TestCase):
         }
 
         with patch.object(home, '_verify_domains_monitor_account', return_value=(account, '')), \
+            patch.object(home, '_fetch_user_identity', return_value={'email': 'user@example.com'}), \
                 patch.object(home, '_get_env_table', return_value=object()) as get_table, \
                 patch.object(home, '_put_domains_monitor_subscription') as put_subscription:
             response = home.handle_request(event, None)
@@ -241,9 +335,9 @@ class HomeHandlerTests(unittest.TestCase):
         self.assertEqual(payload['license'], 'Pro')
         self.assertEqual(payload['ttl'], 1803135900)
         get_table.assert_called_once_with('SUBSCRIPTION_TABLE', 'subscription')
-        put_subscription.assert_called_once_with(get_table.return_value, account)
+        put_subscription.assert_called_once_with(get_table.return_value, account, cognito_email='user@example.com')
 
-    def test_put_domains_monitor_subscription_stores_email_and_subscription(self):
+    def test_put_domains_monitor_subscription_stores_email_fields(self):
         class Table:
             def __init__(self):
                 self.items = []
@@ -252,7 +346,7 @@ class HomeHandlerTests(unittest.TestCase):
                 self.items.append(Item)
 
         table = Table()
-        home._put_domains_monitor_subscription(  # pyright: ignore[reportPrivateUsage]
+        home._put_domains_monitor_subscription(  # pyright: ignore[reportPrivateUsage]  # noqa: SLF001
             table,
             {
                 'email': 'formyorders@mac.com',
@@ -260,12 +354,14 @@ class HomeHandlerTests(unittest.TestCase):
                 'license': 'Pro',
                 'ttl': 1803135900,
             },
+            cognito_email='user@example.com',
         )
 
         self.assertEqual(len(table.items), 1)
         item = table.items[0]
-        self.assertEqual(item['email'], 'formyorders@mac.com')
-        self.assertEqual(item['subscription'], 'Domains Monitor')
+        self.assertEqual(item['domains_monitor_email'], 'formyorders@mac.com')
+        self.assertEqual(item['cognito_email'], 'user@example.com')
+        self.assertNotIn('subscription', item)
         self.assertEqual(item['status'], 'paid')
         self.assertEqual(item['license'], 'Pro')
         self.assertEqual(item['ttl'], 1803135900)
@@ -462,7 +558,8 @@ class RenderFormTests(unittest.TestCase):
         self.assertIn('Verify your API token to save the subscription record.', html)
         self.assertIn('<h1>Configuration</h1>', html)
         self.assertIn('<strong>Saved Subscription</strong><br>', html)
-        self.assertIn("<strong>Subscription:</strong> ' + safeAccountSubscription + '<br>", html)
+        self.assertIn('const safeAccountExpiry = escapeHtml(formatSubscriptionExpiry(account?.ttl));', html)
+        self.assertIn('<strong>Expires:</strong>', html)
 
     def test_render_form_with_matched_slds_highlights(self):
         html = home.render_form('token', {'email': 'user@example.com', 'region': 'us-east-1'}, ['example.com', 'test.com'], {'example'})
@@ -492,16 +589,37 @@ class RenderFormTests(unittest.TestCase):
         self.assertIn("if (activeView.name === 'domain' && activeView.domain) {", html)
         self.assertIn('domainDetailsCache.delete(activeView.domain);', html)
         self.assertIn('domainPermutationsCache.delete(activeView.domain);', html)
+        self.assertIn('domainMatchesCache.delete(activeView.domain);', html)
         self.assertIn("if (activeView.name === 'permutations' && activeView.domain) {", html)
         self.assertIn('await showPermutations(activeView.domain);', html)
-        self.assertIn("if (activeView.name === 'possibilities' && activeView.domain) {", html)
-        self.assertIn('await showPossibilities(activeView.domain);', html)
+        self.assertIn("if (activeView.name === 'domains' && activeView.domain) {", html)
+        self.assertIn('await showDomains(activeView.domain);', html)
         self.assertIn('await goHome();', html)
+
+    def test_render_form_domain_summary_shows_domains_between_domain_and_permutations(self):
+        html = home.render_form('token', {'email': 'user@example.com', 'region': 'us-east-1'}, ['example.com'], {'example'})
+        domain_row = '<p style="margin:0;"><strong>Domain:</strong> '
+        domains_row = '<p style="margin:4px 0 0;"><strong>Domains:</strong> '
+        permutations_row = '<p style="margin:4px 0 0;"><strong>Permutations:</strong> '
+
+        self.assertIn(domains_row, html)
+        self.assertLess(html.index(domain_row), html.index(domains_row))
+        self.assertLess(html.index(domains_row), html.index(permutations_row))
+        self.assertIn('onclick="showDomains(', html)
+
+    def test_render_form_hides_domains_and_new_expired_when_no_subscription(self):
+        html = home.render_form('token', {'email': 'user@example.com', 'region': 'us-east-1'}, ['example.com'], {'example'})
+        self.assertIn('const hasDomainsMonitor = !Boolean(safeSections?._noDomainsMonitor);', html)
+        self.assertIn("(hasDomainsMonitor", html)
+        self.assertIn("renderCollapsibleList('Domains Monitor Subscription'", html)
+        self.assertIn("'<h3>New Domains</h3>'", html)
+        self.assertIn("'<h3>Expired Domains</h3>'", html)
 
     def test_render_form_fetch_uses_abort_controller(self):
         html = home.render_form('token', {'email': 'user@example.com', 'region': 'us-east-1'}, ['example.com'], {'example'})
         self.assertIn('domainSectionsAbortController = new AbortController();', html)
         self.assertIn('domainPermutationsAbortController = new AbortController();', html)
+        self.assertIn('domainMatchesAbortController = new AbortController();', html)
         self.assertIn('signal: requestController.signal,', html)
         self.assertIn("if (err && err.name === 'AbortError') {", html)
 
@@ -509,6 +627,7 @@ class RenderFormTests(unittest.TestCase):
         html = home.render_form('token', {'email': 'user@example.com', 'region': 'us-east-1'}, ['example.com'], {'example'})
         self.assertIn('if (domainSectionsAbortController !== requestController) {', html)
         self.assertIn('if (domainPermutationsAbortController !== requestController) {', html)
+        self.assertIn('if (domainMatchesAbortController !== requestController) {', html)
 
     def test_render_form_includes_webui_styles_and_logo(self):
         html = home.render_form('token', {'email': 'user@example.com', 'region': 'us-east-1'}, ['example.com'], {'example'})

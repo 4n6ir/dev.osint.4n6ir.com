@@ -526,14 +526,15 @@ def _verify_domains_monitor_account(api_token):
     }, ''
 
 
-def _put_domains_monitor_subscription(table, account):
-    email = account.get('email', '')
+def _put_domains_monitor_subscription(table, account, cognito_email=''):
+    domains_monitor_email = str(account.get('email', '')).strip().lower()
+    normalized_cognito_email = str(cognito_email or '').strip().lower()
     table.put_item(
         Item={
             'pk': 'OSINT#',
-            'sk': f'OSINT#DM#{email}#',
-            'email': email,
-            'subscription': 'Domains Monitor',
+            'sk': f'OSINT#DM#{domains_monitor_email}#',
+            'domains_monitor_email': domains_monitor_email,
+            'cognito_email': normalized_cognito_email,
             'status': account.get('status', ''),
             'license': account.get('license', ''),
             'ttl': account.get('ttl', 0),
@@ -551,7 +552,18 @@ def _get_domains_monitor_subscription(table, email):
         return {}
 
     item = response.get('Item')
-    return item if isinstance(item, dict) else {}
+    if not isinstance(item, dict):
+        return {}
+
+    normalized_item = dict(item)
+    normalized_item['email'] = str(
+        normalized_item.get('email')
+        or normalized_item.get('domains_monitor_email')
+        or normalized_item.get('cognito_email')
+        or ''
+    ).strip().lower()
+
+    return normalized_item
 
 
 def _homoglyph_permutations(sld):
@@ -943,36 +955,21 @@ def _extract_values(value):
     return []
 
 
-def _collect_possibilities_from_item(item, sld):
-    values = []
-    for key in ('possibilities', 'poss', 'domains', 'domain', 'fqdn', 'host', 'name', 'sk'):
-        values.extend(_extract_values(item.get(key)))
-
-    output = []
-    for value in values:
-        for token in str(value).replace('#', ' ').replace(',', ' ').split():
-            candidate = _normalize_domain(token)
-            if candidate and '.' in candidate and candidate.startswith(f'{sld}.'):
-                output.append(candidate)
-
-    return output
-
-
 def _extract_domain_value(item, sld):
-    if not isinstance(item, dict):
-        return ''
+    candidates = []
+
+    for value in _extract_values(item.get('sk')):
+        sk_prefix = f'OSINT#{sld}#'
+        if value.startswith(sk_prefix):
+            candidates.append(value[len(sk_prefix):])
 
     for key in ('domain', 'fqdn', 'host', 'name'):
-        normalized_domain = _normalize_domain(item.get(key))
-        if normalized_domain:
-            return normalized_domain
+        candidates.extend(_extract_values(item.get(key)))
 
-    sk_value = item.get('sk')
-    if isinstance(sk_value, str):
-        for token in sk_value.split('#'):
-            normalized_token = _normalize_domain(token)
-            if normalized_token.startswith(f'{sld}.'):
-                return normalized_token
+    for candidate in candidates:
+        normalized = _normalize_domain(candidate)
+        if normalized and '.' in normalized:
+            return normalized
 
     return ''
 
@@ -1219,10 +1216,9 @@ def _get_domain_sections(domain):
         return {}
 
     sld, _ = _split_domain(normalized_domain)
-    suspect_domains = _partition_suspect_domains(
-        _load_section_domains(sld, 'WM_OSINT'),
-        _load_section_domains(sld, 'WM_MALWARE'),
-    )
+    osint = _load_section_domains(sld, 'WM_OSINT')
+    malware = _load_section_domains(sld, 'WM_MALWARE')
+    suspect_domains = _partition_suspect_domains(osint, malware)
 
     return {
         'suspect': suspect_domains,
@@ -1236,6 +1232,7 @@ def _get_domain_sections(domain):
             'weekly': _load_section_domains(sld, 'WM_WEEKLYREMOVE'),
             'monthly': _load_section_domains(sld, 'WM_MONTHLYREMOVE'),
         },
+        '_noDomainsMonitor': False,
     }
 
 
@@ -1310,51 +1307,26 @@ def _get_permutation_count(domain, email=''):
     return len(_get_domain_permutations(normalized_domain, email=email))
 
 
-def _get_domain_possibilities(domain):
+def _get_domain_domains(domain):
     normalized_domain = _normalize_domain(domain)
     is_valid, _ = _validate_domain(normalized_domain)
     if not is_valid:
         return []
 
-    sld, _tld = _split_domain(normalized_domain)
-    targets = _resolve_exact_table_identifier('POSSIBILITIES_TABLE', os.getenv('DOMAINS_TABLE', 'domains'))
-    possibilities = []
+    sld, _ = _split_domain(normalized_domain)
+    table_targets = _resolve_query_table_targets('DOMAINS_TABLE', 'domains')
+    collected_domains = []
 
-    for target in targets:
-        for table_identifier in [target, _table_name_from_env(target)]:
-            if not table_identifier:
-                continue
+    for table_identifier in table_targets:
+        collected_domains.extend(_query_paginated_domains(table_identifier, sld))
+        if collected_domains:
+            break
 
-            exclusive_start_key = None
-            while True:
-                kwargs = {
-                    'TableName': table_identifier,
-                    'KeyConditionExpression': 'pk = :pk AND begins_with(sk, :sk)',
-                    'ExpressionAttributeValues': {
-                        ':pk': {'S': 'OSINT#'},
-                        ':sk': {'S': f'OSINT#{sld}#'},
-                    },
-                }
-                if exclusive_start_key:
-                    kwargs['ExclusiveStartKey'] = exclusive_start_key
-
-                try:
-                    response = DYNAMODB_CLIENT.query(**kwargs)
-                except (BotoCoreError, ClientError, KeyError, TypeError):
-                    break
-
-                for raw_item in response.get('Items', []):
-                    possibilities.extend(_collect_possibilities_from_item(raw_item, sld))
-
-                exclusive_start_key = response.get('LastEvaluatedKey')
-                if not exclusive_start_key:
-                    break
-
-    return sorted(set(possibilities))
+    return sorted(set(collected_domains))
 
 
-def _get_possibility_count(domain):
-    return len(_get_domain_possibilities(domain))
+def _get_domain_count(domain):
+    return len(_get_domain_domains(domain))
 
 
 def _normalize_domain_list(domains):
@@ -1984,10 +1956,10 @@ def _render_form(authorization_header, identity, domains=None, matched_slds=None
         var refreshInFlight = false;
         var domainSectionsAbortController = null;
         var domainPermutationsAbortController = null;
-        var domainPossibilitiesAbortController = null;
+        var domainMatchesAbortController = null;
         var domainDetailsCache = new Map();
         var domainPermutationsCache = new Map();
-        var domainPossibilitiesCache = new Map();
+        var domainMatchesCache = new Map();
 
         function containsSldMatch(item, matchSld) {{
             const normalizedItem = String(item || '').trim().toLowerCase();
@@ -2131,7 +2103,7 @@ def _render_form(authorization_header, identity, domains=None, matched_slds=None
                 if (activeView.name === 'domain' && activeView.domain) {{
                     domainDetailsCache.delete(activeView.domain);
                     domainPermutationsCache.delete(activeView.domain);
-                    domainPossibilitiesCache.delete(activeView.domain);
+                    domainMatchesCache.delete(activeView.domain);
                     await showDomain(activeView.domain);
                     return;
                 }}
@@ -2142,9 +2114,9 @@ def _render_form(authorization_header, identity, domains=None, matched_slds=None
                     return;
                 }}
 
-                if (activeView.name === 'possibilities' && activeView.domain) {{
-                    domainPossibilitiesCache.delete(activeView.domain);
-                    await showPossibilities(activeView.domain);
+                if (activeView.name === 'domains' && activeView.domain) {{
+                    domainMatchesCache.delete(activeView.domain);
+                    await showDomains(activeView.domain);
                     return;
                 }}
 
@@ -2227,12 +2199,12 @@ def _render_form(authorization_header, identity, domains=None, matched_slds=None
             }}
         }}
 
-        async function fetchDomainPossibilities(domain) {{
-            if (domainPossibilitiesAbortController) {{
-                domainPossibilitiesAbortController.abort();
+        async function fetchDomainMatches(domain) {{
+            if (domainMatchesAbortController) {{
+                domainMatchesAbortController.abort();
             }}
-            domainPossibilitiesAbortController = new AbortController();
-            const requestController = domainPossibilitiesAbortController;
+            domainMatchesAbortController = new AbortController();
+            const requestController = domainMatchesAbortController;
 
             const authHeader = {auth_header_json} || '';
             try {{
@@ -2245,13 +2217,13 @@ def _render_form(authorization_header, identity, domains=None, matched_slds=None
                         'Content-Type': 'application/json',
                         ...(authHeader ? {{ 'Authorization': authHeader }} : {{}})
                     }},
-                    body: JSON.stringify({{ action: 'GetDomainPossibilities', entry: domain }})
+                    body: JSON.stringify({{ action: 'GetDomainDomains', entry: domain }})
                 }});
-                if (domainPossibilitiesAbortController !== requestController) {{
+                if (domainMatchesAbortController !== requestController) {{
                     return [];
                 }}
                 const payload = await response.json();
-                return Array.isArray(payload.possibilities) ? payload.possibilities : [];
+                return Array.isArray(payload.domains) ? payload.domains : [];
             }} catch (err) {{
                 if (err && err.name === 'AbortError') {{
                     return [];
@@ -2259,7 +2231,6 @@ def _render_form(authorization_header, identity, domains=None, matched_slds=None
                 throw err;
             }}
         }}
-
 
         function escapeHtml(value) {{
             return String(value || '')
@@ -2496,33 +2467,22 @@ def _render_form(authorization_header, identity, domains=None, matched_slds=None
             const safeDomain = escapeHtml(domain);
             const domainLiteral = JSON.stringify(String(domain || '')).replace(/"/g, '&quot;');
             const selectedSld = extractSld(domain);
-            const permutationTerms = Array.isArray(domainDetails?.permutationTerms)
-                ? domainDetails.permutationTerms
-                : [];
-            const rawSections = domainDetails?.sections || getEmptySections();
-            const safeSections = {{
-                suspect: {{
-                    openSourceIntelligence: Array.isArray(rawSections.suspect?.openSourceIntelligence)
-                        ? rawSections.suspect.openSourceIntelligence
-                        : [],
-                    domainsMonitorSubscription: Array.isArray(rawSections.suspect?.domainsMonitorSubscription)
-                        ? rawSections.suspect.domainsMonitorSubscription
-                        : [],
-                }},
-                newRegistrations: dedupeByPriority(rawSections.newRegistrations),
-                expiredRegistrations: dedupeByPriority(rawSections.expiredRegistrations),
-            }};
+            const safeSections = domainDetails?.sections || getEmptySections();
+            const hasDomainsMonitor = !Boolean(safeSections?._noDomainsMonitor);
             const safePermutations = Number.isFinite(domainDetails?.permutations)
                 ? domainDetails.permutations
                 : 0;
-            const safePossibilities = Number.isFinite(domainDetails?.possibilities)
-                ? domainDetails.possibilities
+            const safeDomains = Number.isFinite(domainDetails?.domains)
+                ? domainDetails.domains
                 : 0;
+            const permutationTerms = Array.isArray(domainDetails?.permutationTerms)
+                ? domainDetails.permutationTerms
+                : [];
 
             domainDetailsCache.set(domain, {{
                 sections: safeSections,
                 permutations: safePermutations,
-                possibilities: safePossibilities,
+                domains: safeDomains,
                 permutationTerms,
             }});
 
@@ -2535,26 +2495,57 @@ def _render_form(authorization_header, identity, domains=None, matched_slds=None
                 '<img src="https://cdn.lukach.io/lunker.png" alt="Lunker Logo">' +
                 '<div style="text-align:center; margin: 8px 0 12px; line-height: 1.4;">' +
                 '<p style="margin:0;"><strong>Domain:</strong> ' + safeDomain + '</p>' +
+                                (hasDomainsMonitor
+                                        ? '<p style="margin:4px 0 0;"><strong>Domains:</strong> <a class="inline-link" href="#" onclick="showDomains(' + domainLiteral + '); return false;">' + String(safeDomains) + '</a></p>'
+                                        : '') +
                 '<p style="margin:4px 0 0;"><strong>Permutations:</strong> <a class="inline-link" href="#" onclick="showPermutations(' + domainLiteral + '); return false;">' + String(safePermutations) + '</a></p>' +
-                '<p style="margin:4px 0 0;"><strong>Possibilities:</strong> <a class="inline-link" href="#" onclick="showPossibilities(' + domainLiteral + '); return false;">' + String(safePossibilities) + '</a></p>' +
                 '</div>' +
-                '<div style="text-align:center;">' +
+                '<div style="text-align:center; margin: 0 0 12px;">' +
                 '<a class="btn-primary" href="#" onclick="goHome(); return false;">Back</a>' +
                 '</div>' +
                 '<div class="domain-sections">' +
                 '<h3>Suspect Domains</h3>' +
                 renderCollapsibleList('Open Source Intelligence', safeSections.suspect?.openSourceIntelligence || [], {{ emphasizeRows: true, alertIfPositive: true, matchSld: selectedSld, permutationTerms }}) +
-                renderCollapsibleList('Domains Monitor Subscription', safeSections.suspect?.domainsMonitorSubscription || [], {{ emphasizeRows: true, alertIfPositive: true, matchSld: selectedSld, permutationTerms }}) +
-                '<h3>New Domains</h3>' +
-                renderCollapsibleList('Daily', safeSections.newRegistrations?.daily || [], {{ emphasizeRows: true, alertIfPositive: true, matchSld: selectedSld, permutationTerms }}) +
-                renderCollapsibleList('Weekly', safeSections.newRegistrations?.weekly || [], {{ emphasizeRows: true, alertIfPositive: true, matchSld: selectedSld, permutationTerms }}) +
-                renderCollapsibleList('Monthly', safeSections.newRegistrations?.monthly || [], {{ emphasizeRows: true, alertIfPositive: true, matchSld: selectedSld, permutationTerms }}) +
-                '<h3>Expired Domains</h3>' +
-                renderCollapsibleList('Daily', safeSections.expiredRegistrations?.daily || [], {{ emphasizeRows: true, alertIfPositive: true, matchSld: selectedSld, permutationTerms }}) +
-                renderCollapsibleList('Weekly', safeSections.expiredRegistrations?.weekly || [], {{ emphasizeRows: true, alertIfPositive: true, matchSld: selectedSld, permutationTerms }}) +
-                renderCollapsibleList('Monthly', safeSections.expiredRegistrations?.monthly || [], {{ emphasizeRows: true, alertIfPositive: true, matchSld: selectedSld, permutationTerms }}) +
+                (hasDomainsMonitor
+                    ? renderCollapsibleList('Domains Monitor Subscription', safeSections.suspect?.domainsMonitorSubscription || [], {{ emphasizeRows: true, alertIfPositive: true, matchSld: selectedSld, permutationTerms }})
+                    : '') +
+                                (hasDomainsMonitor
+                                        ? '<h3>New Domains</h3>' +
+                                            renderCollapsibleList('Daily', safeSections.newRegistrations?.daily || [], {{ emphasizeRows: true, alertIfPositive: true, matchSld: selectedSld, permutationTerms }}) +
+                                            renderCollapsibleList('Weekly', safeSections.newRegistrations?.weekly || [], {{ emphasizeRows: true, alertIfPositive: true, matchSld: selectedSld, permutationTerms }}) +
+                                            renderCollapsibleList('Monthly', safeSections.newRegistrations?.monthly || [], {{ emphasizeRows: true, alertIfPositive: true, matchSld: selectedSld, permutationTerms }}) +
+                                            '<h3>Expired Domains</h3>' +
+                                            renderCollapsibleList('Daily', safeSections.expiredRegistrations?.daily || [], {{ emphasizeRows: true, alertIfPositive: true, matchSld: selectedSld, permutationTerms }}) +
+                                            renderCollapsibleList('Weekly', safeSections.expiredRegistrations?.weekly || [], {{ emphasizeRows: true, alertIfPositive: true, matchSld: selectedSld, permutationTerms }}) +
+                                            renderCollapsibleList('Monthly', safeSections.expiredRegistrations?.monthly || [], {{ emphasizeRows: true, alertIfPositive: true, matchSld: selectedSld, permutationTerms }})
+                                        : '') +
                 '</div>';
         }}
+
+            function renderDomainsView(domain, domains, permutationTerms = []) {{
+                const safeDomain = escapeHtml(domain);
+                const domainLiteral = JSON.stringify(String(domain || '')).replace(/"/g, '&quot;');
+                const selectedSld = extractSld(domain);
+
+                document.querySelector('main').innerHTML =
+                '<div class="card-actions">' +
+                '<button class="help-button" type="button" title="Lunker Help" onclick="toggleHelp()">?</button>' +
+                '<button class="refresh-button" type="button" title="Refresh Data" onclick="refreshCurrentView(event)">↺</button>' +
+                '<button class="logoff-button" type="button" title="Cognito Log Off" onclick="logOff()">X</button>' +
+                '</div>' +
+                '<img src="https://cdn.lukach.io/lunker.png" alt="Lunker Logo">' +
+                '<div style="text-align:center; margin: 8px 0 12px; line-height: 1.4;">' +
+                '<p style="margin:0;"><strong>Domain:</strong> ' + safeDomain + '</p>' +
+                '<p style="margin:4px 0 0;"><strong>Domains:</strong> ' + String(Array.isArray(domains) ? domains.length : 0) + '</p>' +
+                '</div>' +
+                '<div style="text-align:center; margin: 0 0 12px;">' +
+                '<a class="btn-primary" href="#" onclick="showDomain(' + domainLiteral + '); return false;">Back</a>' +
+                '</div>' +
+                '<div class="domain-sections">' +
+                '<h3>Domains</h3>' +
+                renderNumberedList(domains || [], true, selectedSld, permutationTerms) +
+                '</div>';
+            }}
 
         function renderPermutationsView(domain, permutations) {{
             const safeDomain = escapeHtml(domain);
@@ -2610,29 +2601,19 @@ def _render_form(authorization_header, identity, domains=None, matched_slds=None
             renderPermutationsView(domain, permutations);
         }}
 
-        function renderPossibilitiesView(domain, possibilities, permutationTerms = []) {{
-            const safeDomain = escapeHtml(domain);
-            const domainLiteral = JSON.stringify(String(domain || '')).replace(/"/g, '&quot;');
-            const selectedSld = extractSld(domain);
+        async function showDomains(domain) {{
+            activeView = {{
+                name: 'domains',
+                domain,
+            }};
+            let domains = domainMatchesCache.get(domain);
+            if (!domains) {{
+                domains = await fetchDomainMatches(domain);
+                domainMatchesCache.set(domain, domains);
+            }}
 
-            document.querySelector('main').innerHTML =
-                '<div class="card-actions">' +
-                '<button class="help-button" type="button" title="Lunker Help" onclick="toggleHelp()">?</button>' +
-                '<button class="refresh-button" type="button" title="Refresh Data" onclick="refreshCurrentView(event)">↺</button>' +
-                '<button class="logoff-button" type="button" title="Cognito Log Off" onclick="logOff()">X</button>' +
-                '</div>' +
-                '<img src="https://cdn.lukach.io/lunker.png" alt="Lunker Logo">' +
-                '<div style="text-align:center; margin: 8px 0 12px; line-height: 1.4;">' +
-                '<p style="margin:0;"><strong>Domain:</strong> ' + safeDomain + '</p>' +
-                '<p style="margin:4px 0 0;"><strong>Possibilities:</strong> ' + String(Array.isArray(possibilities) ? possibilities.length : 0) + '</p>' +
-                '</div>' +
-                '<div style="text-align:center; margin: 0 0 12px;">' +
-                '<a class="btn-primary" href="#" onclick="showDomain(' + domainLiteral + '); return false;">Back</a>' +
-                '</div>' +
-                '<div class="domain-sections">' +
-                '<h3>Possibilities</h3>' +
-                renderNumberedList(possibilities || [], true, selectedSld, permutationTerms) +
-                '</div>';
+            const permutationTerms = await getDomainPermutationTerms(domain);
+            renderDomainsView(domain, domains, permutationTerms);
         }}
 
         function renderSettingsView(message = '', success = null, account = null) {{
@@ -2642,10 +2623,31 @@ def _render_form(authorization_header, identity, domains=None, matched_slds=None
             const safeMessage = escapeHtml(message || '');
             const messageColor = success === true ? '#166534' : '#b42318';
             const safeAccountEmail = escapeHtml(account?.email || '');
-            const safeAccountSubscription = escapeHtml(account?.subscription || 'Domains Monitor');
             const safeAccountStatus = escapeHtml(account?.status || '');
             const safeAccountLicense = escapeHtml(account?.license || '');
-            const safeAccountTtl = escapeHtml(String(account?.ttl || ''));
+            const safeAccountExpiry = escapeHtml(formatSubscriptionExpiry(account?.ttl));
+
+            function formatSubscriptionExpiry(ttlValue) {{
+                const ttlNumber = Number(ttlValue);
+                if (!Number.isFinite(ttlNumber) || ttlNumber <= 0) {{
+                    return 'Unknown';
+                }}
+
+                const date = new Date(ttlNumber * 1000);
+                if (Number.isNaN(date.getTime())) {{
+                    return 'Unknown';
+                }}
+
+                return date.toLocaleString(undefined, {{
+                    year: 'numeric',
+                    month: 'short',
+                    day: '2-digit',
+                    hour: '2-digit',
+                    minute: '2-digit',
+                    second: '2-digit',
+                    timeZoneName: 'short',
+                }});
+            }}
 
             document.querySelector('main').innerHTML =
                 '<div class="card-actions">' +
@@ -2668,10 +2670,9 @@ def _render_form(authorization_header, identity, domains=None, matched_slds=None
                     ? '<div style="margin:12px 0 0; padding:12px; border-radius:12px; background:#f9fafb; border:1px solid #eaecf0; line-height:1.5;">' +
                         '<strong>Saved Subscription</strong><br>' +
                         '<strong>Email:</strong> ' + safeAccountEmail + '<br>' +
-                        '<strong>Subscription:</strong> ' + safeAccountSubscription + '<br>' +
                         '<strong>Status:</strong> ' + safeAccountStatus + '<br>' +
                         '<strong>License:</strong> ' + safeAccountLicense + '<br>' +
-                        '<strong>TTL:</strong> ' + safeAccountTtl +
+                                                '<strong>Expires:</strong> ' + safeAccountExpiry +
                       '</div>'
                     : '') +
                 '</div>' +
@@ -2748,22 +2749,6 @@ def _render_form(authorization_header, identity, domains=None, matched_slds=None
                     newTokenInput.value = apiToken;
                 }}
             }}
-        }}
-
-        async function showPossibilities(domain) {{
-            activeView = {{
-                name: 'possibilities',
-                domain,
-            }};
-            let possibilities = domainPossibilitiesCache.get(domain);
-            if (!possibilities) {{
-                possibilities = await fetchDomainPossibilities(domain);
-                domainPossibilitiesCache.set(domain, possibilities);
-            }}
-
-            const permutationTerms = await getDomainPermutationTerms(domain);
-
-            renderPossibilitiesView(domain, possibilities, permutationTerms);
         }}
 
         function toggleHelp() {{
@@ -3001,7 +2986,7 @@ def _normalize_action(action):
         'deleteitem': 'DeleteItem',
         'getdomainsections': 'GetDomainSections',
         'getdomainpermutations': 'GetDomainPermutations',
-        'getdomainpossibilities': 'GetDomainPossibilities',
+        'getdomaindomains': 'GetDomainDomains',
         'verifydomainsmonitortoken': 'VerifyDomainsMonitorToken',
     }
     return mapping.get(normalized, 'PutItem')
@@ -3053,18 +3038,38 @@ def _handle_request(event, _context):
             identity = _fetch_user_identity(authorization_header)
             email = identity.get('email', 'unknown')
             try:
+                subscription_table = _get_env_table('SUBSCRIPTION_TABLE', 'subscription')
+                has_domains_monitor = bool(_get_domains_monitor_subscription(subscription_table, email))
                 sections = _get_domain_sections(entry)
                 permutations = _get_permutation_count(entry, email)
-                possibilities = _get_possibility_count(entry)
+                domains = _get_domain_count(entry) if has_domains_monitor else 0
+
+                if not isinstance(sections, dict):
+                    sections = {}
+
+                if not has_domains_monitor:
+                    safe_suspect = sections.get('suspect') if isinstance(sections.get('suspect'), dict) else {}
+                    sections = {
+                        **sections,
+                        'suspect': {
+                            'openSourceIntelligence': list(safe_suspect.get('openSourceIntelligence') or []),
+                            'domainsMonitorSubscription': [],
+                        },
+                        'newRegistrations': {'daily': [], 'weekly': [], 'monthly': []},
+                        'expiredRegistrations': {'daily': [], 'weekly': [], 'monthly': []},
+                        '_noDomainsMonitor': True,
+                    }
+                else:
+                    sections['_noDomainsMonitor'] = False
             except (BotoCoreError, ClientError, KeyError, TypeError, ValueError):
                 sections = {}
                 permutations = 0
-                possibilities = 0
+                domains = 0
 
             return _json_response({
                 'sections': sections,
                 'permutations': permutations,
-                'possibilities': possibilities,
+                'domains': domains,
             })
 
         if action == 'GetDomainPermutations':
@@ -3076,21 +3081,27 @@ def _handle_request(event, _context):
                 permutations = []
             return _json_response({'permutations': permutations})
 
-        if action == 'GetDomainPossibilities':
+        if action == 'GetDomainDomains':
+            identity = _fetch_user_identity(authorization_header)
+            email = identity.get('email', 'unknown')
             try:
-                possibilities = _get_domain_possibilities(entry)
+                subscription_table = _get_env_table('SUBSCRIPTION_TABLE', 'subscription')
+                has_domains_monitor = bool(_get_domains_monitor_subscription(subscription_table, email))
+                domains = _get_domain_domains(entry) if has_domains_monitor else []
             except (BotoCoreError, ClientError, KeyError, TypeError, ValueError):
-                possibilities = []
-            return _json_response({'possibilities': possibilities})
+                domains = []
+            return _json_response({'domains': domains})
 
         if action == 'VerifyDomainsMonitorToken':
             account, error = _verify_domains_monitor_account(payload.get('apiToken', ''))
             if error:
                 return _json_response({'ok': False, 'message': error}, status_code=400)
 
+            identity = _fetch_user_identity(authorization_header)
+            cognito_email = identity.get('email', 'unknown')
             subscription_table = _get_env_table('SUBSCRIPTION_TABLE', 'subscription')
             try:
-                _put_domains_monitor_subscription(subscription_table, account)
+                _put_domains_monitor_subscription(subscription_table, account, cognito_email=cognito_email)
             except (BotoCoreError, ClientError, KeyError, TypeError, ValueError):
                 return _json_response(
                     {
@@ -3105,7 +3116,6 @@ def _handle_request(event, _context):
                     'ok': True,
                     'message': 'Token verified and subscription saved.',
                     'email': account.get('email', ''),
-                    'subscription': account.get('subscription', 'Domains Monitor'),
                     'status': account.get('status', ''),
                     'license': account.get('license', ''),
                     'ttl': account.get('ttl', 0),
