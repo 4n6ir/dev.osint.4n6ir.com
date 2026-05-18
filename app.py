@@ -26,6 +26,7 @@ from osint.domains.osint_shadowwhisperer import OsintShadowWhisperer
 from osint.osint_sqlite import OsintSqlite
 from osint.osint_tld import OsintTld
 from osint.osint_unzip import OsintUnzip
+from osint.osint_vpc import OsintVpc
 from osint.domains.osint_stevenblack import OsintStevenBlack
 from osint.domains.osint_threatfox import OsintThreatFox
 from osint.domains.osint_threatview import OsintThreatView
@@ -33,6 +34,7 @@ from osint.domains.osint_ultimatehosts import OsintUltimateHosts
 from osint.domains.osint_urlhaus import OsintUrlHaus
 from osint.osint_home import OsintHome
 from osint.osint_api import OsintApi
+from osint.osint_search import OsintSearch
 
 app = cdk.App()
 
@@ -114,6 +116,17 @@ db_stack = OsintDb(
     )
 )
 
+vpc_stack = OsintVpc(
+    app, 'OsintVpc',
+    env = cdk.Environment(
+        account = os.getenv('CDK_DEFAULT_ACCOUNT'),
+        region = Config.IDP_REGION
+    ),
+    synthesizer = cdk.DefaultStackSynthesizer(
+        qualifier = Config.CDK_QUALIFIER
+    )
+)
+
 tld_stack = OsintTld(
     app, 'OsintTld',
     env = cdk.Environment(
@@ -150,6 +163,21 @@ sqlite_stack = OsintSqlite(
         qualifier = Config.CDK_QUALIFIER
     )
 )
+
+search_stack = OsintSearch(
+    app, 'OsintSearch',
+    vpc = vpc_stack.vpc,
+    env = cdk.Environment(
+        account = os.getenv('CDK_DEFAULT_ACCOUNT'),
+        region = Config.IDP_REGION
+    ),
+    synthesizer = cdk.DefaultStackSynthesizer(
+        qualifier = Config.CDK_QUALIFIER
+    )
+)
+
+search_stack.add_dependency(vpc_stack)
+search_stack.add_dependency(s3_stack)
 
 unzip_stack = OsintUnzip(
     app, 'OsintUnzip',
