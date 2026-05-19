@@ -12,6 +12,7 @@ os.environ.setdefault('AWS_EC2_METADATA_DISABLED', 'true')
 os.environ.setdefault('AWS_DEFAULT_REGION', 'us-east-1')
 os.environ.setdefault('AWS_REGION', 'us-east-1')
 os.environ.setdefault('STATE_TABLE', 'state-table')
+os.environ.setdefault('SUBSCRIPTION_TABLE', 'subscription-table')
 os.environ.setdefault('SEARCH_SQS_URL', 'https://sqs.us-east-1.amazonaws.com/111122223333/osint-search')
 
 
@@ -81,11 +82,10 @@ class InsertLambdaTests(unittest.TestCase):
 
     def test_enqueues_and_updates_state_when_due_and_subscription_active(self):
         yesterday = (datetime.utcnow() - timedelta(days=1)).strftime('%Y-%m-%d')
-        future_ttl = str(int(datetime.utcnow().timestamp()) + 3600)
         fake_dynamodb = FakeDynamoDbClient(
             responses=[
                 {'Item': {'lastday': {'S': yesterday}}},
-                {'Item': {'status': {'S': 'active'}, 'ttl': {'N': future_ttl}}},
+                {'Item': {'pk': {'S': 'OSINT#'}, 'sk': {'S': 'OSINT#DM#alice@example.com#'}}},
             ]
         )
         fake_sqs = FakeSqsClient()
@@ -99,8 +99,10 @@ class InsertLambdaTests(unittest.TestCase):
         body = json.loads(send_call['MessageBody'])
         self.assertEqual(body['domain'], 'acme.test')
         self.assertEqual(body['email'], 'alice@example.com')
-        self.assertEqual(body['osint_search'], 'YES')
-        self.assertEqual(body['active_subscription'], 'YES')
+        self.assertEqual(body['subscription'], 'YES')
+
+        self.assertEqual(len(fake_dynamodb.get_item_calls), 2)
+        self.assertEqual(fake_dynamodb.get_item_calls[1]['TableName'], os.environ['SUBSCRIPTION_TABLE'])
 
         self.assertEqual(len(fake_dynamodb.put_item_calls), 1)
         put_call = fake_dynamodb.put_item_calls[0]
@@ -108,7 +110,7 @@ class InsertLambdaTests(unittest.TestCase):
         self.assertEqual(put_call['Item']['pk']['S'], 'OSINT#')
         self.assertEqual(put_call['Item']['sk']['S'], 'OSINT#alice@example.com#acme.test#')
 
-    def test_skips_when_subscription_missing(self):
+    def test_enqueues_with_inactive_subscription_when_due(self):
         yesterday = (datetime.utcnow() - timedelta(days=1)).strftime('%Y-%m-%d')
         fake_dynamodb = FakeDynamoDbClient(
             responses=[
@@ -121,8 +123,10 @@ class InsertLambdaTests(unittest.TestCase):
         with patch.object(self.insert_lambda, 'dynamodb', fake_dynamodb), patch.object(self.insert_lambda, 'sqs', fake_sqs):
             self.insert_lambda.handler(_insert_event(), None)
 
-        self.assertEqual(len(fake_sqs.send_message_calls), 0)
-        self.assertEqual(len(fake_dynamodb.put_item_calls), 0)
+        self.assertEqual(len(fake_sqs.send_message_calls), 1)
+        body = json.loads(fake_sqs.send_message_calls[0]['MessageBody'])
+        self.assertEqual(body['subscription'], 'NO')
+        self.assertEqual(len(fake_dynamodb.put_item_calls), 1)
 
 
 if __name__ == '__main__':

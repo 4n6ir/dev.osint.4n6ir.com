@@ -13,6 +13,7 @@ class OsintDb(Stack):
         super().__init__(scope, construct_id, **kwargs)
 
         state_table = None
+        subscription_table = None
         for namespace in [
             'dailyremove',
             'dailyupdate',
@@ -50,6 +51,8 @@ class OsintDb(Stack):
             )
             if namespace == 'state':
                 state_table = table
+            if namespace == 'subscription':
+                subscription_table = table
 
         watchlist_table = _dynamodb.TableV2(
             self,
@@ -110,3 +113,4 @@ class OsintDb(Stack):
 
         self.watchlist = watchlist_table
         self.state = state_table
+        self.subscription = subscription_table

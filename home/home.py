@@ -613,14 +613,6 @@ def _get_domains_monitor_subscription(table, email):
     if not normalized_item:
         return {}
 
-    try:
-        ttl_value = int(normalized_item.get('ttl', 0) or 0)
-    except (TypeError, ValueError):
-        ttl_value = 0
-
-    if ttl_value > 0 and ttl_value <= int(time.time()):
-        return {}
-
     return normalized_item
 
 

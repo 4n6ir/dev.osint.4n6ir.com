@@ -461,7 +461,7 @@ class HomeHandlerTests(unittest.TestCase):
         self.assertEqual(subscription.get('cognito_email'), 'user@example.com')
         self.assertEqual(subscription.get('status'), 'paid')
 
-    def test_get_domains_monitor_subscription_returns_empty_when_expired(self):
+    def test_get_domains_monitor_subscription_returns_item_even_when_expired(self):
         class Table:
             def get_item(self, **_kwargs):
                 return {
@@ -481,7 +481,9 @@ class HomeHandlerTests(unittest.TestCase):
             'user@example.com',
         )
 
-        self.assertEqual(subscription, {})
+        self.assertEqual(subscription.get('email'), 'formyorders@mac.com')
+        self.assertEqual(subscription.get('cognito_email'), 'user@example.com')
+        self.assertEqual(subscription.get('status'), 'paid')
 
     def test_post_verify_domains_monitor_token_validation_error(self):
         event = {

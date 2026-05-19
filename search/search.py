@@ -3,6 +3,9 @@ import os
 
 
 def handler(event, context):
+
+    print(event)
+
     del event
     del context
 

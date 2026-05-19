@@ -41,11 +41,27 @@ class OsintInsertStackTests(unittest.TestCase):
             billing=_dynamodb.Billing.on_demand(),
         )
 
+        subscription = _dynamodb.TableV2(
+            db_stack,
+            'Subscription',
+            table_name='subscription',
+            partition_key={
+                'name': 'pk',
+                'type': _dynamodb.AttributeType.STRING,
+            },
+            sort_key={
+                'name': 'sk',
+                'type': _dynamodb.AttributeType.STRING,
+            },
+            billing=_dynamodb.Billing.on_demand(),
+        )
+
         insert_stack = OsintInsert(
             app,
             'InsertTestStack',
             watchlist_table=watchlist,
             state_table=state,
+            subscription_table=subscription,
         )
 
         return assertions.Template.from_stack(insert_stack)
@@ -72,6 +88,7 @@ class OsintInsertStackTests(unittest.TestCase):
                 'Environment': {
                     'Variables': {
                         'STATE_TABLE': assertions.Match.any_value(),
+                        'SUBSCRIPTION_TABLE': assertions.Match.any_value(),
                         'SEARCH_SQS_URL': assertions.Match.any_value(),
                     }
                 }

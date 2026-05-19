@@ -123,6 +123,7 @@ insert_stack = OsintInsert(
     app, 'OsintInsert',
     watchlist_table = db_stack.watchlist,
     state_table = db_stack.state,
+    subscription_table = db_stack.subscription,
     env = cdk.Environment(
         account = os.getenv('CDK_DEFAULT_ACCOUNT'),
         region = Config.IDP_REGION

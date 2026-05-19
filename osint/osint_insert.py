@@ -21,6 +21,7 @@ class OsintInsert(Stack):
         construct_id: str,
         watchlist_table: _dynamodb.ITableV2,
         state_table: _dynamodb.ITableV2,
+        subscription_table: _dynamodb.ITableV2,
         **kwargs,
     ) -> None:
         super().__init__(scope, construct_id, **kwargs)
@@ -59,6 +60,13 @@ class OsintInsert(Stack):
 
         role.add_to_policy(
             _iam.PolicyStatement(
+                actions=['dynamodb:GetItem'],
+                resources=[subscription_table.table_arn],
+            )
+        )
+
+        role.add_to_policy(
+            _iam.PolicyStatement(
                 actions=['dynamodb:GetItem', 'dynamodb:PutItem'],
                 resources=[state_table.table_arn],
             )
@@ -79,6 +87,7 @@ class OsintInsert(Stack):
             role=role,
             environment={
                 'STATE_TABLE': state_table.table_name,
+                'SUBSCRIPTION_TABLE': subscription_table.table_name,
                 'SEARCH_SQS_URL': search_sqs.queue_url,
                 'DLQ_URL': search_dlq.queue_url,
             },
