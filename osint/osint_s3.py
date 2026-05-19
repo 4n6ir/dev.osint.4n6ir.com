@@ -50,6 +50,22 @@ class OsintS3(Stack):
             visibility_timeout=Duration.minutes(30),
         )
 
+        create_dlq = _sqs.Queue(
+            self, 'createdlq',
+            queue_name=f'osint-create-dlq-{region}',
+            retention_period=Duration.days(14),
+        )
+
+        create_event_queue = _sqs.Queue(
+            self, 'createqueue',
+            queue_name=f'osint-create-{region}',
+            dead_letter_queue=_sqs.DeadLetterQueue(
+                max_receive_count=3,
+                queue=create_dlq,
+            ),
+            visibility_timeout=Duration.minutes(30),
+        )
+
         for namespace in ['addresses','domains', 'download', 'sqlite', 'zipped']:
             bucket = _s3.Bucket(
                 self,
@@ -82,5 +98,13 @@ class OsintS3(Stack):
                     _s3.NotificationKeyFilter(suffix='.zip'),
                 )
 
+            if namespace == 'sqlite':
+                bucket.add_event_notification(
+                    _s3.EventType.OBJECT_CREATED,
+                    _s3n.SqsDestination(create_event_queue),
+                    _s3.NotificationKeyFilter(suffix='osint.sqlite3'),
+                )
+
         self.download_queue = download_event_queue
         self.zipped_queue = zipped_event_queue
+        self.create_queue = create_event_queue

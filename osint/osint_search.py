@@ -6,8 +6,10 @@ from aws_cdk import (
     aws_ec2 as _ec2,
     aws_iam as _iam,
     aws_lambda as _lambda,
+    aws_lambda_event_sources as _event_sources,
     aws_logs as _logs,
     aws_s3files as s3files,
+    aws_sqs as _sqs,
 )
 
 from constructs import Construct
@@ -15,7 +17,7 @@ from constructs import Construct
 
 class OsintSearch(Stack):
 
-    def __init__(self, scope: Construct, construct_id: str, vpc: _ec2.IVpc, **kwargs) -> None:
+    def __init__(self, scope: Construct, construct_id: str, vpc: _ec2.IVpc, search_queue: _sqs.IQueue, **kwargs) -> None:
         super().__init__(scope, construct_id, **kwargs)
 
         account = Stack.of(self).account
@@ -142,8 +144,8 @@ class OsintSearch(Stack):
             environment={
                 'S3_SQLITE_BUCKET_NAME': sqlite_bucket_name,
             },
-            timeout=Duration.seconds(30),
-            memory_size=256,
+            timeout=Duration.seconds(900),
+            memory_size=3008,
             role=role,
             vpc=vpc,
             vpc_subnets=_ec2.SubnetSelection(subnet_group_name='isolated'),
@@ -161,6 +163,14 @@ class OsintSearch(Stack):
             log_group_name='/aws/lambda/' + search.function_name,
             retention=_logs.RetentionDays.ONE_WEEK,
             removal_policy=RemovalPolicy.DESTROY,
+        )
+
+        search.add_event_source(
+            _event_sources.SqsEventSource(
+                search_queue,
+                batch_size=1,
+                report_batch_item_failures=True,
+            )
         )
 
         self.search = search

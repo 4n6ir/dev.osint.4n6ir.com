@@ -36,6 +36,8 @@ from osint.osint_home import OsintHome
 from osint.osint_api import OsintApi
 from osint.osint_search import OsintSearch
 from osint.osint_insert import OsintInsert
+from osint.osint_create import OsintCreate
+from osint.osint_daily import OsintDaily
 
 app = cdk.App()
 
@@ -120,6 +122,7 @@ db_stack = OsintDb(
 insert_stack = OsintInsert(
     app, 'OsintInsert',
     watchlist_table = db_stack.watchlist,
+    state_table = db_stack.state,
     env = cdk.Environment(
         account = os.getenv('CDK_DEFAULT_ACCOUNT'),
         region = Config.IDP_REGION
@@ -182,6 +185,7 @@ sqlite_stack = OsintSqlite(
 search_stack = OsintSearch(
     app, 'OsintSearch',
     vpc = vpc_stack.vpc,
+    search_queue = insert_stack.search_queue,
     env = cdk.Environment(
         account = os.getenv('CDK_DEFAULT_ACCOUNT'),
         region = Config.IDP_REGION
@@ -193,6 +197,7 @@ search_stack = OsintSearch(
 
 search_stack.add_dependency(vpc_stack)
 search_stack.add_dependency(s3_stack)
+search_stack.add_dependency(insert_stack)
 
 unzip_stack = OsintUnzip(
     app, 'OsintUnzip',
@@ -221,6 +226,33 @@ download_stack = OsintDownload(
 
 download_stack.add_dependency(layers_stack)
 download_stack.add_dependency(s3_stack)
+
+daily_stack = OsintDaily(
+    app, 'OsintDaily',
+    env = cdk.Environment(
+        account = os.getenv('CDK_DEFAULT_ACCOUNT'),
+        region = Config.IDP_REGION
+    ),
+    synthesizer = cdk.DefaultStackSynthesizer(
+        qualifier = Config.CDK_QUALIFIER
+    )
+)
+
+daily_stack.add_dependency(s3_stack)
+
+create_stack = OsintCreate(
+    app, 'OsintCreate',
+    create_queue = s3_stack.create_queue,
+    env = cdk.Environment(
+        account = os.getenv('CDK_DEFAULT_ACCOUNT'),
+        region = Config.IDP_REGION
+    ),
+    synthesizer = cdk.DefaultStackSynthesizer(
+        qualifier = Config.CDK_QUALIFIER
+    )
+)
+
+create_stack.add_dependency(s3_stack)
 
 compile_stack = OsintCompile(
     app, 'OsintCompile',

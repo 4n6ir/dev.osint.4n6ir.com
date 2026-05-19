@@ -7,6 +7,7 @@ from aws_cdk import (
     aws_lambda as _lambda,
     aws_lambda_event_sources as _event_sources,
     aws_logs as _logs,
+    aws_sqs as _sqs,
 )
 
 from constructs import Construct
@@ -14,8 +15,35 @@ from constructs import Construct
 
 class OsintInsert(Stack):
 
-    def __init__(self, scope: Construct, construct_id: str, watchlist_table: _dynamodb.ITableV2, **kwargs) -> None:
+    def __init__(
+        self,
+        scope: Construct,
+        construct_id: str,
+        watchlist_table: _dynamodb.ITableV2,
+        state_table: _dynamodb.ITableV2,
+        **kwargs,
+    ) -> None:
         super().__init__(scope, construct_id, **kwargs)
+
+        region = Stack.of(self).region
+
+        search_dlq = _sqs.Queue(
+            self,
+            'SearchDLQ',
+            queue_name=f'osint-search-dlq-{region}',
+            retention_period=Duration.days(14),
+        )
+
+        search_sqs = _sqs.Queue(
+            self,
+            'SearchSQS',
+            queue_name=f'osint-search-{region}',
+            dead_letter_queue=_sqs.DeadLetterQueue(
+                max_receive_count=3,
+                queue=search_dlq,
+            ),
+            visibility_timeout=Duration.minutes(30),
+        )
 
         role = _iam.Role(
             self,
@@ -29,7 +57,15 @@ class OsintInsert(Stack):
             )
         )
 
+        role.add_to_policy(
+            _iam.PolicyStatement(
+                actions=['dynamodb:GetItem', 'dynamodb:PutItem'],
+                resources=[state_table.table_arn],
+            )
+        )
+
         watchlist_table.grant_stream_read(role)
+        search_sqs.grant_send_messages(role)
 
         insert = _lambda.Function(
             self,
@@ -38,9 +74,14 @@ class OsintInsert(Stack):
             architecture=_lambda.Architecture.ARM_64,
             code=_lambda.Code.from_asset('insert'),
             handler='insert.handler',
-            timeout=Duration.seconds(30),
+            timeout=Duration.seconds(900),
             memory_size=256,
             role=role,
+            environment={
+                'STATE_TABLE': state_table.table_name,
+                'SEARCH_SQS_URL': search_sqs.queue_url,
+                'DLQ_URL': search_dlq.queue_url,
+            },
         )
 
         insert.add_event_source(
@@ -61,3 +102,4 @@ class OsintInsert(Stack):
         )
 
         self.insert = insert
+        self.search_queue = search_sqs
