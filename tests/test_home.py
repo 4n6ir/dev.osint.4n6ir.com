@@ -422,12 +422,66 @@ class HomeHandlerTests(unittest.TestCase):
 
         self.assertEqual(len(table.items), 1)
         item = table.items[0]
+        self.assertEqual(item['pk'], 'OSINT#')
+        self.assertEqual(item['sk'], 'OSINT#DM#user@example.com#')
         self.assertEqual(item['domains_monitor_email'], 'formyorders@mac.com')
         self.assertEqual(item['cognito_email'], 'user@example.com')
         self.assertNotIn('subscription', item)
         self.assertEqual(item['status'], 'paid')
         self.assertEqual(item['license'], 'Pro')
         self.assertEqual(item['ttl'], 1803135900)
+
+    def test_get_domains_monitor_subscription_uses_cognito_key(self):
+        class Table:
+            def __init__(self):
+                self.last_key = None
+
+            def get_item(self, **_kwargs):
+                self.last_key = _kwargs.get('Key')
+                return {
+                    'Item': {
+                        'pk': 'OSINT#',
+                        'sk': 'OSINT#DM#user@example.com#',
+                        'domains_monitor_email': 'formyorders@mac.com',
+                        'cognito_email': 'user@example.com',
+                        'status': 'paid',
+                        'license': 'Pro',
+                        'ttl': 1803135900,
+                    }
+                }
+
+        table = Table()
+        subscription = home._get_domains_monitor_subscription(  # pyright: ignore[reportPrivateUsage]  # noqa: SLF001
+            table,
+            'user@example.com',
+        )
+
+        self.assertEqual(table.last_key, {'pk': 'OSINT#', 'sk': 'OSINT#DM#user@example.com#'})
+        self.assertEqual(subscription.get('email'), 'formyorders@mac.com')
+        self.assertEqual(subscription.get('cognito_email'), 'user@example.com')
+        self.assertEqual(subscription.get('status'), 'paid')
+
+    def test_get_domains_monitor_subscription_returns_empty_when_expired(self):
+        class Table:
+            def get_item(self, **_kwargs):
+                return {
+                    'Item': {
+                        'pk': 'OSINT#',
+                        'sk': 'OSINT#DM#user@example.com#',
+                        'domains_monitor_email': 'formyorders@mac.com',
+                        'cognito_email': 'user@example.com',
+                        'status': 'paid',
+                        'license': 'Pro',
+                        'ttl': 1,
+                    }
+                }
+
+        subscription = home._get_domains_monitor_subscription(  # pyright: ignore[reportPrivateUsage]  # noqa: SLF001
+            Table(),
+            'user@example.com',
+        )
+
+        self.assertEqual(subscription, {})
 
     def test_post_verify_domains_monitor_token_validation_error(self):
         event = {

@@ -569,10 +569,13 @@ def _verify_domains_monitor_account(api_token):
 def _put_domains_monitor_subscription(table, account, cognito_email=''):
     domains_monitor_email = str(account.get('email', '')).strip().lower()
     normalized_cognito_email = str(cognito_email or '').strip().lower()
+    if not normalized_cognito_email:
+        raise ValueError('Cognito email is required to store a subscription record.')
+
     table.put_item(
         Item={
             'pk': 'OSINT#',
-            'sk': f'OSINT#DM#{domains_monitor_email}#',
+            'sk': f'OSINT#DM#{normalized_cognito_email}#',
             'domains_monitor_email': domains_monitor_email,
             'cognito_email': normalized_cognito_email,
             'status': account.get('status', ''),
@@ -586,22 +589,37 @@ def _get_domains_monitor_subscription(table, email):
     if not email or email == 'unknown':
         return {}
 
+    normalized_email = str(email).strip().lower()
+
+    def _normalize_subscription_item(item):
+        if not isinstance(item, dict):
+            return {}
+
+        normalized_item = dict(item)
+        normalized_item['email'] = str(
+            normalized_item.get('email')
+            or normalized_item.get('domains_monitor_email')
+            or normalized_item.get('cognito_email')
+            or ''
+        ).strip().lower()
+        return normalized_item
+
     try:
-        response = table.get_item(Key={'pk': 'OSINT#', 'sk': f'OSINT#DM#{email}#'})
+        response = table.get_item(Key={'pk': 'OSINT#', 'sk': f'OSINT#DM#{normalized_email}#'})
     except (AttributeError, BotoCoreError, ClientError, KeyError, TypeError, ValueError):
         return {}
 
-    item = response.get('Item')
-    if not isinstance(item, dict):
+    normalized_item = _normalize_subscription_item(response.get('Item'))
+    if not normalized_item:
         return {}
 
-    normalized_item = dict(item)
-    normalized_item['email'] = str(
-        normalized_item.get('email')
-        or normalized_item.get('domains_monitor_email')
-        or normalized_item.get('cognito_email')
-        or ''
-    ).strip().lower()
+    try:
+        ttl_value = int(normalized_item.get('ttl', 0) or 0)
+    except (TypeError, ValueError):
+        ttl_value = 0
+
+    if ttl_value > 0 and ttl_value <= int(time.time()):
+        return {}
 
     return normalized_item
 
@@ -1785,10 +1803,34 @@ def _render_form(authorization_header, identity, domains=None, matched_slds=None
             cursor: pointer;
             font-weight: 600;
             list-style: none;
+            display: flex;
+            align-items: center;
+            gap: 10px;
         }}
 
         .section-toggle summary::-webkit-details-marker {{
             display: none;
+        }}
+
+        .section-toggle summary::before {{
+            content: '+';
+            display: inline-flex;
+            align-items: center;
+            justify-content: center;
+            width: 20px;
+            height: 20px;
+            border-radius: 999px;
+            background: #dbeafe;
+            color: #1d4ed8;
+            font-weight: 700;
+            line-height: 1;
+            flex-shrink: 0;
+        }}
+
+        .section-toggle[open] summary::before {{
+            content: '-';
+            background: #dcfce7;
+            color: #166534;
         }}
 
         .section-toggle[open] summary {{
