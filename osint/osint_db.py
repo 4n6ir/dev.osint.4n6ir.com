@@ -24,7 +24,6 @@ class OsintDb(Stack):
             'subscription',
             'state',
             'tld',
-            'users',
             'watchlist',
             'weeklyremove',
             'weeklyupdate',
@@ -49,3 +48,38 @@ class OsintDb(Stack):
                 deletion_protection=False,
                 time_to_live_attribute='ttl',
             )
+
+        # Add users table with secondary index
+        users_table = _dynamodb.TableV2(
+            self,
+            'users',
+            table_name='users',
+            partition_key={
+                'name': 'pk',
+                'type': _dynamodb.AttributeType.STRING,
+            },
+            sort_key={
+                'name': 'sk',
+                'type': _dynamodb.AttributeType.STRING,
+            },
+            billing=_dynamodb.Billing.on_demand(),
+            removal_policy=RemovalPolicy.DESTROY,
+            point_in_time_recovery_specification=_dynamodb.PointInTimeRecoverySpecification(
+                point_in_time_recovery_enabled=True,
+            ),
+            deletion_protection=False,
+            time_to_live_attribute='ttl',
+        )
+
+        users_table.add_global_secondary_index(
+            index_name='Sponsor-SK-index',
+            partition_key={
+                'name': 'sponsor',
+                'type': _dynamodb.AttributeType.STRING,
+            },
+            sort_key={
+                'name': 'sk',
+                'type': _dynamodb.AttributeType.STRING,
+            },
+            projection_type=_dynamodb.ProjectionType.ALL,
+        )

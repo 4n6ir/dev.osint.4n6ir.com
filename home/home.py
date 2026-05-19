@@ -47,6 +47,8 @@ MATCHED_SLD_CACHE_MAX_ENTRIES = 256
 SEARCH_FIELDS_CACHE = {}
 SEARCH_FIELDS_CACHE_TTL_SECONDS = 60
 SEARCH_FIELDS_CACHE_MAX_ENTRIES = 32
+VISIBLE_PROFILE_FIELDS = ('sponsor', 'threshold', 'monitors')
+PROFILE_VISIBLE_FIELDS = {'sponsor', 'threshold', 'monitors'}
 
 # Simple keyboard neighborhood map for replacement/insertion strategies.
 _QWERTY_NEIGHBORS = {
@@ -449,9 +451,13 @@ def _get_user_extra_fields(table, email):
         if key in ('pk', 'sk', 'email', 'region'):
             continue
 
+        normalized_key = str(key).strip().lower()
+        if normalized_key not in VISIBLE_PROFILE_FIELDS:
+            continue
+
         normalized_value = _stringify_user_extra_field_value(value)
         if normalized_value is not None:
-            extra_fields[key] = normalized_value
+            extra_fields[normalized_key] = normalized_value
 
     return dict(sorted(extra_fields.items(), key=lambda item: item[0]))
 
@@ -488,7 +494,6 @@ def _format_user_extra_field_label(key):
 
     label_overrides = {
         'threshold': 'Threshold',
-        'frequency': 'Frequency',
         'sponsor': 'Sponsor',
         'monitors': 'Monitors',
     }
@@ -802,7 +807,6 @@ def _ensure_user_record(table, email):
             'sk': _user_sk(email),
             'email': email,
             'sponsor': 'Basic',
-            'frequency': 'Daily',
             'monitors': 1,
             'threshold': 100,
         }
@@ -1490,66 +1494,60 @@ def _render_form(authorization_header, identity, domains=None, matched_slds=None
     api_endpoint_json = json.dumps(_resolve_home_api_endpoint(API_ENDPOINT))
     logout_endpoint_json = json.dumps(_resolve_logout_endpoint(LOGOUT_ENDPOINT))
     safe_email = html.escape(identity.get('email', 'unknown'))
-    user_extra_fields = dict(user_extra_fields or {})
+    normalized_domains = _normalize_domain_list(domains)
+    normalized_matched_slds = {
+        str(value).strip().lower()
+        for value in (matched_slds or set())
+        if str(value).strip()
+    }
+    user_extra_fields = {
+        str(key).strip().lower(): value
+        for key, value in dict(user_extra_fields or {}).items()
+        if str(key).strip().lower() in VISIBLE_PROFILE_FIELDS
+    }
     domains_monitor_subscription = domains_monitor_subscription or {}
     domains_monitor_subscription_json = json.dumps(domains_monitor_subscription, default=_json_safe_value)
     subscription_email = html.escape(str(domains_monitor_subscription.get('email', '')).strip())
     subscription_email_row = f'<br><strong>Email:</strong> {subscription_email}' if subscription_email else ''
-    configuration_row = '<br><strong>Configuration:</strong> <a class="inline-link" href="#" onclick="showSettings(); return false;">Settings</a>' + subscription_email_row
+    subscription_preview = f'<div hidden><strong>Email:</strong> {subscription_email}</div>' if subscription_email else ''
+    sponsor_value = user_extra_fields.get('sponsor', '').strip().lower() if user_extra_fields else ''
+    if sponsor_value == 'data':
+        configuration_row = '<br><strong>Configuration:</strong> <a class="inline-link" href="#" onclick="showSettings(); return false;">Settings</a>' + subscription_email_row
+    else:
+        configuration_row = ''
 
     ordered_user_fields = []
-    preferred_order = ['sponsor', 'frequency', 'threshold', 'monitors']
-    for key in preferred_order:
-        if key in user_extra_fields:
-            ordered_user_fields.append((key, user_extra_fields.pop(key)))
-    ordered_user_fields.extend(user_extra_fields.items())
+    preferred_order = list(VISIBLE_PROFILE_FIELDS)
+    for field_name in preferred_order:
+        raw_value = user_extra_fields.get(field_name)
+        safe_value = html.escape(str(raw_value).strip()) if raw_value is not None else ''
+        if not safe_value:
+            continue
+        ordered_user_fields.append(f'<br><strong>{field_name.title()}:</strong> {safe_value}')
 
-    extra_identity_rows = ''
+    extra_identity_rows = ''.join(ordered_user_fields)
+    domains_json = json.dumps(normalized_domains)
 
-    for key, value in ordered_user_fields:
-        safe_key = html.escape(_format_user_extra_field_label(key))
-        safe_value = html.escape(str(value))
-        extra_identity_rows += f'<br><strong>{safe_key}:</strong> {safe_value}'
-    domains = domains or []
-    matched_slds = matched_slds or set()
-    domains_json = json.dumps(domains)
-
-    if domains:
-        domain_items = []
-        for domain in domains:
-            css_class = ''
-            normalized_domain = _normalize_domain(domain)
-            is_valid, _ = _validate_domain(normalized_domain)
-            if is_valid:
-                sld, _ = _split_domain(normalized_domain)
-                if sld in matched_slds:
-                    css_class = ' class="matched-domain"'
-
+    if normalized_domains:
+        rendered_domain_rows = []
+        for domain in normalized_domains:
             safe_domain = html.escape(domain)
-            domain_items.append(
-                '<li><a data-domain="{d}"{css_class} href="#" onclick="showDomain(\'{d}\'); return false;">{d}</a></li>'.format(
-                    d=safe_domain,
-                    css_class=css_class,
-                )
+            sld, _ = _split_domain(domain)
+            matched_class = ' matched-domain' if sld in normalized_matched_slds else ''
+            domain_literal = html.escape(json.dumps(domain), quote=True)
+            rendered_domain_rows.append(
+                f'<li><a class="inline-link{matched_class}" data-domain="{safe_domain}" href="#" onclick="showDomain({domain_literal}); return false;">{safe_domain}</a></li>'
             )
-
-        domains_section = f'''
-            <section class="domains">
-                <h2>Domains</h2>
-                <ol>
-                    {''.join(domain_items)}
-                </ol>
-            </section>
-        '''
+        domains_markup = ''.join(rendered_domain_rows)
     else:
-        domains_section = '''
-            <section class="domains">
-                <h2>Domains</h2>
-                <ul>
-                    <li>Empty!</li>
-                </ul>
-            </section>
-        '''
+        domains_markup = '<li>Empty!</li>'
+
+    domains_section = (
+        '<section class="watchlist-list">'
+        '<h2>Watchlist</h2>'
+        f'<ol>{domains_markup}</ol>'
+        '</section>'
+    )
 
     return f'''<!DOCTYPE html>
 <html lang="en">
@@ -1563,6 +1561,14 @@ def _render_form(authorization_header, identity, domains=None, matched_slds=None
             margin: 0;
             background: #f4f7fb;
             color: #10233c;
+        }}
+
+        body.modal-open {{
+            overflow: hidden;
+        }}
+
+        body.modal-open {{
+            overflow: hidden;
         }}
 
         main {{
@@ -1582,53 +1588,132 @@ def _render_form(authorization_header, identity, domains=None, matched_slds=None
             max-width: 220px;
         }}
 
-        h1 {{
-            margin: 0 0 8px;
-            text-align: center;
+        .card-actions {{
+            position: absolute;
+            top: 16px;
+            right: 16px;
+            display: flex;
+            gap: 8px;
+        }}
+
+        .help-button,
+        .help-button,
+        .refresh-button,
+        .logoff-button {{
+            width: 34px;
+            height: 34px;
+            border: 1px solid #cbd5e1;
+            border-radius: 50%;
+            background: #ffffff;
+            color: #10233c;
+            font-weight: 700;
+            line-height: 1;
+            cursor: pointer;
+            transition: background 0.15s ease, border-color 0.15s ease;
+        }}
+
+        .help-button:hover,
+        .refresh-button:hover,
+        .logoff-button:hover {{
+            background: #f8fafc;
+            border-color: #b9c6da;
         }}
 
         .identity {{
-            margin: 0 0 24px;
-            padding: 12px 14px;
-            border: 1px solid #c6d3e1;
-            border-radius: 10px;
-            background: #f8fbff;
             text-align: left;
-            line-height: 1.5;
+            margin: 16px 0;
+            padding: 16px;
+            border: 1px solid #e4e7ec;
+            border-radius: 16px;
+            background: #f8fafc;
+        }}
+
+        .watchlist-list {{
+            margin-top: 18px;
+            text-align: left;
+            padding-top: 18px;
+            border-top: 1px solid #d8e2f0;
+        }}
+
+        .watchlist-list h2 {{
+            margin: 0 0 10px;
+            font-size: 1.05rem;
+        }}
+
+        .inline-link {{
+            color: #0e7490;
+            text-decoration: none;
+        }}
+
+        .matched-domain {{
+            font-weight: 700;
+            color: #b42318;
+        }}
+
+        .watchlist-list ol {{
+            margin: 12px 0 0;
+            padding-left: 20px;
+        }}
+
+        .watchlist-list li + li {{
+            margin-top: 6px;
+        }}
+
+        form {{
+            text-align: left;
+            margin-top: 18px;
+            padding-top: 18px;
+            border-top: 1px solid #d8e2f0;
         }}
 
         label {{
             display: block;
-            font-weight: 600;
             margin-bottom: 8px;
+            font-weight: 600;
         }}
 
         input[type="text"] {{
             width: 100%;
-            padding: 12px;
-            margin-bottom: 18px;
-            border: 1px solid #c6d3e1;
-            border-radius: 10px;
             box-sizing: border-box;
+            padding: 12px;
+            border: 1px solid #cbd5e1;
+            border-radius: 12px;
         }}
 
         .options {{
             display: flex;
-            gap: 18px;
-            margin-bottom: 24px;
+            gap: 16px;
+            margin: 16px 0;
         }}
 
         .actions {{
+            margin-top: 18px;
             text-align: center;
         }}
 
-        .actions .btn-primary {{
-            margin-top: 0;
-        }}
-
+        .actions button,
         .btn-primary {{
             display: inline-block;
-            margin-top: 16px;
+            border: 0;
+            border-radius: 999px;
+            background: #0e7490;
+            color: #ffffff;
+            cursor: pointer;
+            font-size: 1rem;
+            font-weight: 600;
+            padding: 12px 28px;
+            text-decoration: none;
+            line-height: 1;
+            transition: background 0.15s ease;
+        }}
+
+        .actions button:hover,
+        .btn-primary:hover {{
+            background: #0c637b;
+        }}
+
+        .help-close {{
+            display: inline-block;
             border: 0;
             border-radius: 999px;
             background: #0e7490;
@@ -1636,180 +1721,158 @@ def _render_form(authorization_header, identity, domains=None, matched_slds=None
             cursor: pointer;
             font-size: 1rem;
             padding: 12px 28px;
-            text-decoration: none;
+            font-weight: 600;
+            line-height: 1;
+            transition: background 0.15s ease;
         }}
 
-        .actions button {{
-            margin-top: 0;
-            border: 0;
-            border-radius: 999px;
-            background: #0e7490;
-            color: #ffffff;
-            cursor: pointer;
-            font-size: 1rem;
-            padding: 12px 28px;
+        .help-close:hover {{
+            background: #0c637b;
         }}
 
-        .domains {{
-            margin-top: 24px;
-            text-align: left;
-            border-top: 1px solid #dbe5f0;
-            padding-top: 16px;
-        }}
-
-        .domains h2 {{
-            margin: 0 0 10px;
-            font-size: 1rem;
-        }}
-
-        .domains a {{
-            color: #0e7490;
-            text-decoration: none;
-        }}
-
-        .domains a.matched-domain {{
-            font-weight: 800;
-        }}
-
-        .domains a:hover {{
-            text-decoration: underline;
-        }}
-
-        .domains-empty {{
-            margin: 0;
-            text-align: left;
+        a:focus-visible,
+        button:focus-visible,
+        input:focus-visible,
+        summary:focus-visible {{
+            outline: 3px solid #1d4ed8;
+            outline-offset: 2px;
+            border-radius: 8px;
         }}
 
         .domain-sections {{
-            margin-top: 24px;
-            border-top: 1px solid #dbe5f0;
-            padding-top: 16px;
             text-align: left;
+            margin-top: 18px;
+        }}
+
+        .view-header {{
+            margin: 8px 0 14px;
+            padding-bottom: 14px;
+            border-bottom: 1px solid #d8e2f0;
+            text-align: center;
+            line-height: 1.4;
+        }}
+
+        .view-header p {{
+            margin: 0;
+        }}
+
+        .view-header p + p {{
+            margin-top: 4px;
+        }}
+
+        .view-nav {{
+            margin: 0 0 14px;
+            text-align: center;
         }}
 
         .domain-sections h3 {{
-            margin: 16px 0 8px;
-            font-size: 1rem;
+            margin: 18px 0 10px;
             color: #10233c;
         }}
 
-        .domain-sections h3:first-child {{
-            margin-top: 0;
-        }}
-
-        .domain-sections h4 {{
-            margin: 12px 0 8px;
-            font-size: 0.95rem;
-            font-weight: 400;
-            color: #10233c;
-            text-decoration: underline;
-        }}
-
-        .domain-sections details.section-toggle {{
-            margin: 10px 0;
-            border: 1px solid #dbe5f0;
-            border-radius: 8px;
+        .section-toggle {{
+            margin-bottom: 12px;
+            border: 1px solid #d8e2f0;
+            border-radius: 14px;
             background: #f8fafc;
+            overflow: hidden;
         }}
 
-        .domain-sections details.section-toggle > summary {{
+        .section-toggle summary {{
+            padding: 12px 14px;
             cursor: pointer;
+            font-weight: 600;
             list-style: none;
-            padding: 10px 12px;
-            font-size: 0.95rem;
-            color: #10233c;
-            text-decoration: underline;
-            user-select: none;
         }}
 
-        .domain-sections details.section-toggle > summary::-webkit-details-marker {{
+        .section-toggle summary::-webkit-details-marker {{
             display: none;
         }}
 
-        .domain-sections details.section-toggle > summary::before {{
-            content: '+';
-            display: inline-block;
-            width: 16px;
-            margin-right: 8px;
-            font-size: 1rem;
+        .section-toggle[open] summary {{
+            border-bottom: 1px solid #d8e2f0;
+            background: #eef4fb;
+        }}
+
+        .section-toggle ol,
+        .section-toggle ul {{
+            margin: 0;
+            padding: 14px 18px 14px 38px;
+        }}
+
+        .section-toggle ul {{
+            list-style: disc;
+        }}
+
+        .section-toggle li + li {{
+            margin-top: 8px;
+        }}
+
+        .section-header-alert {{
+            color: #b42318;
+        }}
+
+        .section-header-warning {{
+            color: #b54708;
+        }}
+
+        .exact-sld-text {{
             font-weight: 700;
-            line-height: 1;
-            text-align: center;
-            color: #0e7490;
+            color: #b42318;
         }}
 
-        .domain-sections details.section-toggle[open] > summary::before {{
-            content: '-';
-        }}
-
-        .domain-sections details.section-toggle > ul,
-        .domain-sections details.section-toggle > ol {{
-            margin: 0 0 12px;
-            padding-left: 34px;
-            padding-right: 12px;
-        }}
-
-        .domain-sections .section-header-alert {{
-            color: #ff0000;
-        }}
-
-        .domain-sections .section-header-warning {{
-            color: #ff8c00;
-        }}
-
-        .domain-sections .attention-text {{
-            color: #ff8c00;
-            font-weight: 800;
-        }}
-
-        .domain-sections .exact-sld-text {{
-            color: #ff0000;
-            font-weight: 800;
+        .attention-text {{
+            font-weight: 600;
+            color: #b54708;
         }}
 
         .permutation-list {{
             list-style: none;
             margin: 0;
             padding: 0;
+            display: flex;
+            flex-direction: column;
+            gap: 10px;
         }}
 
         .permutation-row {{
             display: flex;
-            justify-content: space-between;
             align-items: center;
+            justify-content: space-between;
             gap: 12px;
-            border: 1px solid #dbe5f0;
-            border-radius: 8px;
+            padding: 14px 16px;
+            border: 1px solid #d8e2f0;
+            border-radius: 14px;
             background: #f8fafc;
-            padding: 8px 10px;
-            margin-bottom: 8px;
         }}
 
         .permutation-main {{
             display: flex;
-            align-items: center;
-            gap: 8px;
+            flex-direction: column;
+            gap: 6px;
             min-width: 0;
+        }}
+
+        .permutation-value {{
+            font-weight: 700;
+            word-break: break-word;
         }}
 
         .permutation-meta {{
             display: flex;
-            align-items: center;
-            gap: 8px;
             flex-wrap: wrap;
-        }}
-
-        .permutation-value {{
-            word-break: break-word;
+            gap: 8px;
+            font-size: 0.92rem;
+            color: #475467;
         }}
 
         .permutation-state {{
-            font-size: 0.74rem;
-            font-weight: 700;
-            letter-spacing: 0.04em;
+            display: inline-flex;
+            align-items: center;
+            padding: 2px 10px;
             border-radius: 999px;
-            padding: 3px 8px;
-            white-space: nowrap;
+            font-size: 0.82rem;
+            font-weight: 700;
         }}
 
         .permutation-state.on {{
@@ -1823,114 +1886,48 @@ def _render_form(authorization_header, identity, domains=None, matched_slds=None
         }}
 
         .permutation-count {{
-            background: #e0f2fe;
-            color: #0c4a6e;
-            font-size: 0.74rem;
-            font-weight: 700;
-            letter-spacing: 0.02em;
+            display: inline-flex;
+            align-items: center;
+            padding: 2px 10px;
             border-radius: 999px;
-            padding: 3px 8px;
-            white-space: nowrap;
+            background: #dbeafe;
+            color: #1d4ed8;
+            font-weight: 700;
         }}
 
         .permutation-action {{
             border: 0;
             border-radius: 999px;
+            padding: 10px 18px;
             color: #ffffff;
             cursor: pointer;
-            font-size: 0.82rem;
-            font-weight: 600;
-            padding: 6px 12px;
+            font-weight: 700;
             white-space: nowrap;
         }}
 
         .permutation-action.enable {{
-            background: #15803d;
+            background: #166534;
         }}
 
         .permutation-action.disable {{
             background: #b42318;
         }}
 
-        .permutation-action:disabled {{
-            opacity: 0.6;
-            cursor: not-allowed;
-        }}
-
-        .card-actions {{
-            position: absolute;
-            top: 16px;
-            right: 16px;
-            display: flex;
-            gap: 8px;
-        }}
-
-        .help-button,
-        .logoff-button,
-        .refresh-button {{
-            width: 34px;
-            height: 34px;
-            border: 1px solid #cbd5e1;
-            border-radius: 50%;
-            background: #ffffff;
-            color: #10233c;
-            font-weight: 700;
-            line-height: 1;
-            cursor: pointer;
-        }}
-
-        .help-modal-overlay {{
-            position: fixed;
-            inset: 0;
-            display: none;
-            align-items: center;
-            justify-content: center;
-            background: rgba(16, 35, 60, 0.45);
-            padding: 16px;
-            z-index: 1000;
-        }}
-
-        .help-modal-overlay.open {{
-            display: flex;
-        }}
-
-        .help-modal {{
-            width: min(420px, 100%);
-            padding: 18px 18px 14px;
-            border: 1px solid #dbe4ee;
-            border-radius: 14px;
-            background: #ffffff;
-            box-shadow: 0 18px 36px rgba(16, 35, 60, 0.2);
-            text-align: left;
-            max-height: 80vh;
-            overflow-y: auto;
-        }}
-
-        .help-close {{
-            display: inline-block;
-            margin-top: 12px;
-            border: 0;
-            border-radius: 999px;
-            background: #0e7490;
-            color: #ffffff;
-            font-size: 1rem;
-            padding: 12px 28px;
-            cursor: pointer;
-        }}
-
-        .help-button:hover,
-        .logoff-button:hover,
-        .refresh-button:hover {{
-            background: #f8fafc;
-        }}
-
+        .permutation-action:disabled,
         .refresh-button:disabled {{
             opacity: 0.6;
-            cursor: not-allowed;
+            cursor: default;
         }}
 
-        body.modal-open {{
-            overflow: hidden;
+        #refresh-error-banner {{
+            margin: 0 0 12px;
+            padding: 10px 12px;
+            border: 1px solid #f5c2c7;
+            border-radius: 10px;
+            background: #fff5f5;
+            color: #b42318;
+            font-size: 0.92rem;
+            text-align: left;
         }}
 
         .help-modal-overlay {{
@@ -1965,34 +1962,11 @@ def _render_form(authorization_header, identity, domains=None, matched_slds=None
             font-size: 1rem;
         }}
 
-        .help-modal h3 {{
-            margin: 14px 0 8px;
-            font-size: 0.98rem;
-            color: #10233c;
-        }}
-
-        .help-modal h4 {{
-            margin: 12px 0 8px;
-            font-size: 0.92rem;
-            color: #10233c;
-        }}
-
         .help-steps {{
             margin: 0;
             padding-left: 20px;
             color: #486581;
             font-size: 0.92rem;
-        }}
-
-        .help-rules {{
-            margin: 0;
-            padding-left: 20px;
-            color: #486581;
-            font-size: 0.9rem;
-        }}
-
-        .help-rules li {{
-            margin-bottom: 8px;
         }}
 
         .help-steps li {{
@@ -2014,114 +1988,38 @@ def _render_form(authorization_header, identity, domains=None, matched_slds=None
             margin: 0;
         }}
 
-        .help-close {{
-            display: inline-block;
-            margin-top: 12px;
-            border: 0;
-            border-radius: 999px;
-            background: #0e7490;
-            color: #ffffff;
-            font-size: 1rem;
-            padding: 12px 28px;
-            cursor: pointer;
-        }}
+        @media (max-width: 640px) {{
+            main {{
+                margin: 20px 12px;
+                padding: 24px 18px;
+            }}
 
-        .inline-link {{
-            color: #0e7490;
-            text-decoration: none;
-        }}
+            .card-actions {{
+                position: static;
+                justify-content: center;
+                margin-bottom: 16px;
+            }}
 
-        .inline-link:hover {{
-            text-decoration: underline;
-        }}
+            .options {{
+                flex-direction: column;
+                gap: 10px;
+            }}
 
-        .toolbar {{
-            position: absolute;
-            top: 16px;
-            right: 16px;
-            display: flex;
-            gap: 8px;
-        }}
+            .permutation-row {{
+                flex-direction: column;
+                align-items: stretch;
+            }}
 
-        .help-button,
-        .logoff-button,
-        .refresh-button {{
-            width: 34px;
-            height: 34px;
-            border: 1px solid #cbd5e1;
-            border-radius: 50%;
-            background: #ffffff;
-            color: #10233c;
-            font-weight: 700;
-            line-height: 1;
-            cursor: pointer;
-        }}
-
-        .refresh-button:disabled {{
-            opacity: 0.6;
-            cursor: not-allowed;
-        }}
-
-        #refresh-error-banner {{
-            margin: 0 0 12px;
-            padding: 10px 12px;
-            border: 1px solid #f5c2c7;
-            border-radius: 10px;
-            background: #fff5f5;
-            color: #b42318;
-            font-size: 0.92rem;
+            .permutation-action {{
+                width: 100%;
+            }}
         }}
     </style>
 </head>
 <body>
-    <section id="lunker-help" class="help-modal-overlay" aria-hidden="true" aria-live="polite">
-        <div class="help-modal" role="dialog" aria-modal="true" aria-label="Lunker Help">
-            <h2 style="text-align:center">Lunker Help</h2>
-
-            <h3>Add Domain</h3>
-            <ol class="help-steps">
-                <li>
-                    <span>Step 1: Enter a Domain</span>
-                    In the Domain field, enter a second-level domain (for example: example.com), keep <b>Add</b> selected, then click <b>Submit</b>.
-                    <img src="https://cdn.lukach.io/help/add-domain.png" alt="Add Domain">
-                </li>
-                <li>
-                    <span>Step 2: Domain Validation Runs</span>
-                    Client-side validation runs before submit continues.
-                    <img src="https://cdn.lukach.io/help/domain-validation.png" alt="Domain Validation">
-                </li>
-                <li>
-                    <span>Step 3: Submission Failed Case</span>
-                    If backend validation fails, the app shows a failed submission result.
-                    <img src="https://cdn.lukach.io/help/submission-failed.png" alt="Submission Failed">
-                </li>
-                <li>
-                    <span>Step 4: Successful Add</span>
-                    If all checks pass, the domain is stored and success is shown.
-                    <img src="https://cdn.lukach.io/help/successful-add.png" alt="Successful Add">
-                </li>
-            </ol>
-
-            <h4>Domain Validation On Submit</h4>
-            <ul class="help-rules">
-                <li>Domain is required (cannot be empty).</li>
-                <li>Must include one dot and exactly two labels (example.com format).</li>
-                <li>No subdomains are allowed.</li>
-                <li>Second-level label regex: starts/ends alphanumeric, dashes allowed only inside.</li>
-                <li>Top-level label regex: 2-63 chars using alphanumeric or dash.</li>
-                <li>Entry is normalized to lowercase and trimmed.</li>
-            </ul>
-
-            <h4>Validation That Produces Submission Failed</h4>
-            <ul class="help-rules">
-                <li>Client-side validation rules above fail.</li>
-                <li>User email cannot be resolved from token (unknown identity).</li>
-                <li>Top-level domain is not found in the TLD table.</li>
-                <li>POST request returns non-OK HTTP status.</li>
-                <li>Network or runtime fetch error during submit.</li>
-            </ul>
-
-            <h3>Remove Domain</h3>
+    <section id="osint-help" class="help-modal-overlay" aria-hidden="true" aria-live="polite">
+        <div class="help-modal" role="dialog" aria-modal="true" aria-label="OSINT Help">
+            <h2 style="text-align:center">OSINT Help</h2>
             <ol class="help-steps">
                 <li>
                     <span>Step 1: Select Remove and Submit</span>
@@ -2141,12 +2039,12 @@ def _render_form(authorization_header, identity, domains=None, matched_slds=None
     </section>
     <main>
         <div class="card-actions">
-            <button class="help-button" type="button" title="Lunker Help" onclick="toggleHelp()">?</button>
+            <button class="help-button" type="button" title="OSINT Help" onclick="toggleHelp()">?</button>
             <button class="refresh-button" type="button" title="Refresh Data" onclick="refreshCurrentView(event)">↺</button>
             <button class="logoff-button" type="button" title="Cognito Log Off" onclick="logOff()">X</button>
         </div>
 
-        <img src="https://cdn.lukach.io/lunker.png" alt="Lunker Logo">
+        <img src="https://cdn.lukach.io/lunker.png" alt="OSINT Logo">
 
         <h1>Gone Fishing!</h1>
         <div class="identity">
@@ -2154,6 +2052,7 @@ def _render_form(authorization_header, identity, domains=None, matched_slds=None
             {configuration_row}
             {extra_identity_rows}
         </div>
+        {subscription_preview}
 
         <form id="home-form">
             <label for="entry">Domain</label>
@@ -2778,8 +2677,30 @@ def _render_form(authorization_header, identity, domains=None, matched_slds=None
             const safeDomain = escapeHtml(domain);
             const domainLiteral = JSON.stringify(String(domain || '')).replace(/"/g, '&quot;');
             const selectedSld = extractSld(domain);
-            const safeSections = domainDetails?.sections || getEmptySections();
+            const rawSections = domainDetails?.sections || getEmptySections();
+            const safeSections = {{
+                suspect: {{
+                    openSourceIntelligence: Array.isArray(rawSections.suspect?.openSourceIntelligence)
+                        ? rawSections.suspect.openSourceIntelligence
+                        : [],
+                    domainsMonitorSubscription: Array.isArray(rawSections.suspect?.domainsMonitorSubscription)
+                        ? rawSections.suspect.domainsMonitorSubscription
+                        : [],
+                }},
+                newRegistrations: dedupeByPriority(rawSections.newRegistrations),
+                expiredRegistrations: dedupeByPriority(rawSections.expiredRegistrations),
+                _noDomainsMonitor: Boolean(rawSections._noDomainsMonitor),
+            }};
             const hasDomainsMonitor = !Boolean(safeSections?._noDomainsMonitor);
+            const hasMonitorRows = Boolean(
+                (safeSections.suspect?.domainsMonitorSubscription || []).length ||
+                (safeSections.newRegistrations?.daily || []).length ||
+                (safeSections.newRegistrations?.weekly || []).length ||
+                (safeSections.newRegistrations?.monthly || []).length ||
+                (safeSections.expiredRegistrations?.daily || []).length ||
+                (safeSections.expiredRegistrations?.weekly || []).length ||
+                (safeSections.expiredRegistrations?.monthly || []).length
+            );
             const safePermutations = Number.isFinite(domainDetails?.permutations)
                 ? domainDetails.permutations
                 : 0;
@@ -2799,37 +2720,37 @@ def _render_form(authorization_header, identity, domains=None, matched_slds=None
 
             document.querySelector('main').innerHTML =
                 '<div class="card-actions">' +
-                '<button class="help-button" type="button" title="Lunker Help" onclick="toggleHelp()">?</button>' +
+                '<button class="help-button" type="button" title="OSINT Help" onclick="toggleHelp()">?</button>' +
                 '<button class="refresh-button" type="button" title="Refresh Data" onclick="refreshCurrentView(event)">↺</button>' +
                 '<button class="logoff-button" type="button" title="Cognito Log Off" onclick="logOff()">X</button>' +
                 '</div>' +
-                '<img src="https://cdn.lukach.io/lunker.png" alt="Lunker Logo">' +
-                '<div style="text-align:center; margin: 8px 0 12px; line-height: 1.4;">' +
+                '<img src="https://cdn.lukach.io/lunker.png" alt="OSINT Logo">' +
+                '<div class="view-header">' +
                 '<p style="margin:0;"><strong>Domain:</strong> ' + safeDomain + '</p>' +
-                                (hasDomainsMonitor
-                                        ? '<p style="margin:4px 0 0;"><strong>Domains:</strong> <a class="inline-link" href="#" onclick="showDomains(' + domainLiteral + '); return false;">' + String(safeDomains) + '</a></p>'
-                                        : '') +
+                ((hasDomainsMonitor || hasMonitorRows)
+                    ? '<p style="margin:4px 0 0;"><strong>Domains:</strong> <a class="inline-link" href="#" onclick="showDomains(' + domainLiteral + '); return false;">' + String(safeDomains) + '</a></p>'
+                    : '') +
                 '<p style="margin:4px 0 0;"><strong>Permutations:</strong> <a class="inline-link" href="#" onclick="showPermutations(' + domainLiteral + '); return false;">' + String(safePermutations) + '</a></p>' +
                 '</div>' +
-                '<div style="text-align:center; margin: 0 0 12px;">' +
+                '<div class="view-nav">' +
                 '<a class="btn-primary" href="#" onclick="goHome(); return false;">Back</a>' +
                 '</div>' +
                 '<div class="domain-sections">' +
                 '<h3>Suspect Domains</h3>' +
                 renderCollapsibleList('Open Source Intelligence', safeSections.suspect?.openSourceIntelligence || [], {{ emphasizeRows: true, alertIfPositive: true, matchSld: selectedSld, permutationTerms }}) +
-                (hasDomainsMonitor
+                ((hasDomainsMonitor || hasMonitorRows)
                     ? renderCollapsibleList('Domains Monitor Subscription', safeSections.suspect?.domainsMonitorSubscription || [], {{ emphasizeRows: true, alertIfPositive: true, matchSld: selectedSld, permutationTerms }})
                     : '') +
-                                (hasDomainsMonitor
-                                        ? '<h3>New Domains</h3>' +
-                                            renderCollapsibleList('Daily', safeSections.newRegistrations?.daily || [], {{ emphasizeRows: true, alertIfPositive: true, matchSld: selectedSld, permutationTerms }}) +
-                                            renderCollapsibleList('Weekly', safeSections.newRegistrations?.weekly || [], {{ emphasizeRows: true, alertIfPositive: true, matchSld: selectedSld, permutationTerms }}) +
-                                            renderCollapsibleList('Monthly', safeSections.newRegistrations?.monthly || [], {{ emphasizeRows: true, alertIfPositive: true, matchSld: selectedSld, permutationTerms }}) +
-                                            '<h3>Expired Domains</h3>' +
-                                            renderCollapsibleList('Daily', safeSections.expiredRegistrations?.daily || [], {{ emphasizeRows: true, alertIfPositive: true, matchSld: selectedSld, permutationTerms }}) +
-                                            renderCollapsibleList('Weekly', safeSections.expiredRegistrations?.weekly || [], {{ emphasizeRows: true, alertIfPositive: true, matchSld: selectedSld, permutationTerms }}) +
-                                            renderCollapsibleList('Monthly', safeSections.expiredRegistrations?.monthly || [], {{ emphasizeRows: true, alertIfPositive: true, matchSld: selectedSld, permutationTerms }})
-                                        : '') +
+                ((hasDomainsMonitor || hasMonitorRows)
+                    ? '<h3>New Domains</h3>' +
+                        renderCollapsibleList('Daily', safeSections.newRegistrations?.daily || [], {{ emphasizeRows: true, alertIfPositive: true, matchSld: selectedSld, permutationTerms }}) +
+                        renderCollapsibleList('Weekly', safeSections.newRegistrations?.weekly || [], {{ emphasizeRows: true, alertIfPositive: true, matchSld: selectedSld, permutationTerms }}) +
+                        renderCollapsibleList('Monthly', safeSections.newRegistrations?.monthly || [], {{ emphasizeRows: true, alertIfPositive: true, matchSld: selectedSld, permutationTerms }}) +
+                        '<h3>Expired Domains</h3>' +
+                        renderCollapsibleList('Daily', safeSections.expiredRegistrations?.daily || [], {{ emphasizeRows: true, alertIfPositive: true, matchSld: selectedSld, permutationTerms }}) +
+                        renderCollapsibleList('Weekly', safeSections.expiredRegistrations?.weekly || [], {{ emphasizeRows: true, alertIfPositive: true, matchSld: selectedSld, permutationTerms }}) +
+                        renderCollapsibleList('Monthly', safeSections.expiredRegistrations?.monthly || [], {{ emphasizeRows: true, alertIfPositive: true, matchSld: selectedSld, permutationTerms }})
+                    : '') +
                 '</div>';
         }}
 
@@ -2840,16 +2761,16 @@ def _render_form(authorization_header, identity, domains=None, matched_slds=None
 
                 document.querySelector('main').innerHTML =
                 '<div class="card-actions">' +
-                '<button class="help-button" type="button" title="Lunker Help" onclick="toggleHelp()">?</button>' +
+                '<button class="help-button" type="button" title="OSINT Help" onclick="toggleHelp()">?</button>' +
                 '<button class="refresh-button" type="button" title="Refresh Data" onclick="refreshCurrentView(event)">↺</button>' +
                 '<button class="logoff-button" type="button" title="Cognito Log Off" onclick="logOff()">X</button>' +
                 '</div>' +
-                '<img src="https://cdn.lukach.io/lunker.png" alt="Lunker Logo">' +
-                '<div style="text-align:center; margin: 8px 0 12px; line-height: 1.4;">' +
-                '<p style="margin:0;"><strong>Domain:</strong> ' + safeDomain + '</p>' +
-                '<p style="margin:4px 0 0;"><strong>Domains:</strong> ' + String(Array.isArray(domains) ? domains.length : 0) + '</p>' +
+                '<img src="https://cdn.lukach.io/lunker.png" alt="OSINT Logo">' +
+                '<div class="view-header">' +
+                '<p><strong>Domain:</strong> ' + safeDomain + '</p>' +
+                '<p><strong>Domains:</strong> ' + String(Array.isArray(domains) ? domains.length : 0) + '</p>' +
                 '</div>' +
-                '<div style="text-align:center; margin: 0 0 12px;">' +
+                '<div class="view-nav">' +
                 '<a class="btn-primary" href="#" onclick="showDomain(' + domainLiteral + '); return false;">Back</a>' +
                 '</div>' +
                 '<div class="domain-sections">' +
@@ -2902,20 +2823,20 @@ def _render_form(authorization_header, identity, domains=None, matched_slds=None
                         '<button data-permutation-toggle="true" class="permutation-action ' + actionClass + '" type="button" onclick="' + clickHandler + '">' + actionLabel + '</button>' +
                         '</li>';
                 }}).join('') + '</ul>'
-                : '<ul><li>Empty!</li></ul>';
+                : '<ol><li>Empty!</li></ol>';
 
             document.querySelector('main').innerHTML =
                 '<div class="card-actions">' +
-                '<button class="help-button" type="button" title="Lunker Help" onclick="toggleHelp()">?</button>' +
+                '<button class="help-button" type="button" title="OSINT Help" onclick="toggleHelp()">?</button>' +
                 '<button class="refresh-button" type="button" title="Refresh Data" onclick="refreshCurrentView(event)">↺</button>' +
                 '<button class="logoff-button" type="button" title="Cognito Log Off" onclick="logOff()">X</button>' +
                 '</div>' +
-                '<img src="https://cdn.lukach.io/lunker.png" alt="Lunker Logo">' +
-                '<div style="text-align:center; margin: 8px 0 12px; line-height: 1.4;">' +
-                '<p style="margin:0;"><strong>Domain:</strong> ' + safeDomain + '</p>' +
-                '<p style="margin:4px 0 0;"><strong>Permutations:</strong> ' + String(sortedRows.length) + '</p>' +
+                '<img src="https://cdn.lukach.io/lunker.png" alt="OSINT Logo">' +
+                '<div class="view-header">' +
+                '<p><strong>Domain:</strong> ' + safeDomain + '</p>' +
+                '<p><strong>Permutations:</strong> ' + String(sortedRows.length) + '</p>' +
                 '</div>' +
-                '<div style="text-align:center; margin: 0 0 12px;">' +
+                '<div class="view-nav">' +
                 '<a class="btn-primary" href="#" onclick="showDomain(' + domainLiteral + '); return false;">Back</a>' +
                 '</div>' +
                 '<div class="domain-sections">' +
@@ -2941,12 +2862,17 @@ def _render_form(authorization_header, identity, domains=None, matched_slds=None
                 name: 'domain',
                 domain,
             }};
-            const [domainDetails, permutationTerms] = await Promise.all([
-                domainDetailsCache.get(domain) || fetchDomainSections(domain),
+            let domainDetails = domainDetailsCache.get(domain);
+            if (!domainDetails) {{
+                domainDetails = await fetchDomainSections(domain);
+            }}
+            const safeDomainDetails = (domainDetails && typeof domainDetails === 'object') ? domainDetails : {{}};
+            const [resolvedDomainDetails, permutationTerms] = await Promise.all([
+                Promise.resolve(safeDomainDetails),
                 getDomainPermutationTerms(domain),
             ]);
             renderDomainView(domain, {{
-                ...domainDetails,
+                ...resolvedDomainDetails,
                 permutationTerms,
             }});
         }}
@@ -3024,11 +2950,11 @@ def _render_form(authorization_header, identity, domains=None, matched_slds=None
 
             document.querySelector('main').innerHTML =
                 '<div class="card-actions">' +
-                '<button class="help-button" type="button" title="Lunker Help" onclick="toggleHelp()">?</button>' +
+                '<button class="help-button" type="button" title="OSINT Help" onclick="toggleHelp()">?</button>' +
                 '<button class="refresh-button" type="button" title="Refresh Data" onclick="refreshCurrentView(event)">↺</button>' +
                 '<button class="logoff-button" type="button" title="Cognito Log Off" onclick="logOff()">X</button>' +
                 '</div>' +
-                '<img src="https://cdn.lukach.io/lunker.png" alt="Lunker Logo">' +
+                '<img src="https://cdn.lukach.io/lunker.png" alt="OSINT Logo">' +
                 '<h1>Configuration</h1>' +
                 '<div style="text-align:left; margin: 0 0 16px; padding: 16px; border: 1px solid #e4e7ec; border-radius: 16px; background: #fff;">' +
                 '<p style="margin:0 0 6px;"><strong>Domains Monitor Subscription</strong>' + (account && account.email ? ' <span style="color:#166534;">✓ ACTIVE</span>' : '') + '</p>' +
@@ -3125,13 +3051,13 @@ def _render_form(authorization_header, identity, domains=None, matched_slds=None
         }}
 
         function toggleHelp() {{
-            const modal = document.getElementById('lunker-help');
+            const modal = document.getElementById('osint-help');
             modal.classList.toggle('open');
             document.body.classList.toggle('modal-open', modal.classList.contains('open'));
         }}
 
         function closeHelp() {{
-            const modal = document.getElementById('lunker-help');
+            const modal = document.getElementById('osint-help');
             modal.classList.remove('open');
             document.body.classList.remove('modal-open');
         }}
@@ -3139,6 +3065,14 @@ def _render_form(authorization_header, identity, domains=None, matched_slds=None
         function logOff() {{
             window.location.assign({logout_endpoint_json});
         }}
+
+        window.addEventListener('click', function(event) {{
+            const modal = document.getElementById('osint-help');
+            if (event.target === modal) {{
+                closeHelp();
+            }}
+        }});
+
     </script>
 </body>
 </html>'''
@@ -3199,6 +3133,10 @@ def _render_result(message, success=False, authorization_header='', operation='s
             color: #10233c;
         }}
 
+        body.modal-open {{
+            overflow: hidden;
+        }}
+
         main {{
             position: relative;
             max-width: 540px;
@@ -3235,6 +3173,7 @@ def _render_result(message, success=False, authorization_header='', operation='s
             gap: 8px;
         }}
 
+        .help-button,
         .refresh-button,
         .logoff-button {{
             width: 34px;
@@ -3248,9 +3187,86 @@ def _render_result(message, success=False, authorization_header='', operation='s
             cursor: pointer;
         }}
 
+        .help-button:hover,
         .refresh-button:hover,
         .logoff-button:hover {{
             background: #f8fafc;
+        }}
+
+        .help-modal-overlay {{
+            position: fixed;
+            inset: 0;
+            display: none;
+            align-items: center;
+            justify-content: center;
+            background: rgba(16, 35, 60, 0.45);
+            padding: 16px;
+            z-index: 1000;
+        }}
+
+        .help-modal-overlay.open {{
+            display: flex;
+        }}
+
+        .help-modal {{
+            width: min(420px, 100%);
+            padding: 18px 18px 14px;
+            border: 1px solid #dbe4ee;
+            border-radius: 14px;
+            background: #ffffff;
+            box-shadow: 0 18px 36px rgba(16, 35, 60, 0.2);
+            text-align: left;
+            max-height: 80vh;
+            overflow-y: auto;
+        }}
+
+        .help-modal h2 {{
+            margin: 0 0 12px;
+            font-size: 1rem;
+        }}
+
+        .help-modal h3 {{
+            margin: 14px 0 8px;
+            font-size: 0.98rem;
+            color: #10233c;
+        }}
+
+        .help-steps {{
+            margin: 0;
+            padding-left: 20px;
+            color: #486581;
+            font-size: 0.92rem;
+        }}
+
+        .help-steps li {{
+            margin-bottom: 12px;
+        }}
+
+        .help-steps span {{
+            display: block;
+            margin-bottom: 6px;
+            font-weight: 600;
+            color: #10233c;
+        }}
+
+        .help-steps img {{
+            display: block;
+            max-width: 100%;
+            border-radius: 8px;
+            border: 1px solid #dbe4ee;
+            margin: 0;
+        }}
+
+        .help-close {{
+            display: inline-block;
+            margin-top: 12px;
+            border: 0;
+            border-radius: 999px;
+            background: #0e7490;
+            color: #ffffff;
+            font-size: 1rem;
+            padding: 12px 28px;
+            cursor: pointer;
         }}
 
         .actions {{
@@ -3282,13 +3298,36 @@ def _render_result(message, success=False, authorization_header='', operation='s
     </style>
 </head>
 <body>
+    <section id="osint-help" class="help-modal-overlay" aria-hidden="true" aria-live="polite">
+        <div class="help-modal" role="dialog" aria-modal="true" aria-label="OSINT Help">
+            <h2 style="text-align:center">OSINT Help</h2>
+            <h3>Remove Domain</h3>
+            <ol class="help-steps">
+                <li>
+                    <span>Step 1: Select Remove and Submit</span>
+                    Enter an existing domain, select <b>Remove</b>, then click <b>Submit</b>.
+                    <img src="https://cdn.lukach.io/help/remove-domain.png" alt="Remove Domain">
+                </li>
+                <li>
+                    <span>Step 2: Successful Delete</span>
+                    If the request succeeds, the domain is removed and a success result is shown.
+                    <img src="https://cdn.lukach.io/help/successful-delete.png" alt="Successful Delete">
+                </li>
+            </ol>
+            <div style="text-align:center">
+                <button class="help-close" type="button" onclick="closeHelp()">Close</button>
+            </div>
+        </div>
+    </section>
+
     <main>
         <div class="toolbar">
+            <button class="help-button" type="button" title="OSINT Help" onclick="toggleHelp()">?</button>
             {refresh_button}
             <button class="logoff-button" type="button" title="Cognito Log Off" onclick="logOff()">X</button>
         </div>
 
-        <img src="https://cdn.lukach.io/lunker.png" alt="Lunker Logo">
+        <img src="https://cdn.lukach.io/lunker.png" alt="OSINT Logo">
         <h1>{heading}</h1>
         <p>{safe_message}</p>
         <div class="actions">
@@ -3343,9 +3382,29 @@ def _render_result(message, success=False, authorization_header='', operation='s
             goHome();
         }}
 
+        function toggleHelp() {{
+            const modal = document.getElementById('osint-help');
+            modal.classList.toggle('open');
+            document.body.classList.toggle('modal-open', modal.classList.contains('open'));
+        }}
+
+        function closeHelp() {{
+            const modal = document.getElementById('osint-help');
+            modal.classList.remove('open');
+            document.body.classList.remove('modal-open');
+        }}
+
         function logOff() {{
             window.location.assign({logout_endpoint_json});
         }}
+
+        window.addEventListener('click', function(event) {{
+            const modal = document.getElementById('osint-help');
+            if (event.target === modal) {{
+                closeHelp();
+            }}
+        }});
+
     </script>
 </body>
 </html>'''

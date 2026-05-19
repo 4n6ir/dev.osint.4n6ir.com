@@ -494,7 +494,6 @@ class WatchlistTests(unittest.TestCase):
         self.assertEqual(table.puts[0]['sk'], 'OSINT#user@example.com#')
         self.assertEqual(table.puts[0]['email'], 'user@example.com')
         self.assertEqual(table.puts[0]['sponsor'], 'Basic')
-        self.assertEqual(table.puts[0]['frequency'], 'Daily')
         self.assertEqual(table.puts[0]['monitors'], 1)
         self.assertEqual(table.puts[0]['threshold'], 100)
 
@@ -599,15 +598,35 @@ class RenderFormTests(unittest.TestCase):
             {'email': 'user@example.com', 'region': 'us-east-1'},
             ['example.com'],
             {'example'},
-            {'sponsor': 'Gold'},
+            {'sponsor': 'Data'},
         )
         email_row = '<strong>Email:</strong> user@example.com'
         config_row = '<strong>Configuration:</strong> <a class="inline-link" href="#" onclick="showSettings(); return false;">Settings</a>'
-        sponsor_row = '<strong>Sponsor:</strong> Gold'
+        sponsor_row = '<strong>Sponsor:</strong> Data'
 
         self.assertIn(config_row, html)
         self.assertLess(html.index(email_row), html.index(config_row))
         self.assertLess(html.index(config_row), html.index(sponsor_row))
+
+    def test_render_form_hides_configuration_settings_for_basic_and_core(self):
+        basic_html = home.render_form(
+            'token',
+            {'email': 'user@example.com', 'region': 'us-east-1'},
+            ['example.com'],
+            {'example'},
+            {'sponsor': 'Basic'},
+        )
+        core_html = home.render_form(
+            'token',
+            {'email': 'user@example.com', 'region': 'us-east-1'},
+            ['example.com'],
+            {'example'},
+            {'sponsor': 'Core'},
+        )
+        config_row = '<strong>Configuration:</strong> <a class="inline-link" href="#" onclick="showSettings(); return false;">Settings</a>'
+
+        self.assertNotIn(config_row, basic_html)
+        self.assertNotIn(config_row, core_html)
 
     def test_render_form_includes_cleaned_up_configuration_copy(self):
         html = home.render_form(
@@ -615,7 +634,7 @@ class RenderFormTests(unittest.TestCase):
             {'email': 'user@example.com', 'region': 'us-east-1'},
             ['example.com'],
             {'example'},
-            {'sponsor': 'Gold'},
+            {'sponsor': 'Data'},
         )
 
         self.assertIn('Verify your API token to save the subscription record.', html)
@@ -634,7 +653,7 @@ class RenderFormTests(unittest.TestCase):
 
     def test_render_form_toolbar_button_order_help_refresh_logoff(self):
         html = home.render_form('token', {'email': 'user@example.com', 'region': 'us-east-1'}, ['example.com'], {'example'})
-        help_index = html.index('<button class="help-button" type="button" title="Lunker Help" onclick="toggleHelp()">?</button>')
+        help_index = html.index('<button class="help-button" type="button" title="OSINT Help" onclick="toggleHelp()">?</button>')
         refresh_index = html.index('<button class="refresh-button" type="button" title="Refresh Data" onclick="refreshCurrentView(event)">↺</button>')
         logoff_index = html.index('<button class="logoff-button" type="button" title="Cognito Log Off" onclick="logOff()">X</button>')
         self.assertTrue(help_index < refresh_index < logoff_index)
@@ -707,7 +726,7 @@ class RenderFormTests(unittest.TestCase):
         html = home.render_form('token', {'email': 'user@example.com', 'region': 'us-east-1'}, ['example.com'], {'example'})
         self.assertIn('<style>', html)
         self.assertIn('background: #f4f7fb;', html)
-        self.assertIn('Lunker Logo', html)
+        self.assertIn('OSINT Logo', html)
 
     def test_render_form_normalizes_api_endpoint_to_home_path(self):
         with patch.object(home, 'API_ENDPOINT', 'https://api.test'):
@@ -725,20 +744,16 @@ class RenderFormTests(unittest.TestCase):
             {'email': 'user@example.com', 'region': 'us-east-1'},
             ['example.com'],
             {'example'},
-            {'sponsor': 'Gold', 'frequency': 'Weekly', 'monitors': '3', 'threshold': '85'},
+            {'sponsor': 'Gold', 'monitors': '3', 'threshold': '85'},
         )
         sponsor_row = '<strong>Sponsor:</strong> Gold'
-        frequency_row = '<strong>Frequency:</strong> Weekly'
         monitors_row = '<strong>Monitors:</strong> 3'
         threshold_row = '<strong>Threshold:</strong> 85'
 
         self.assertIn(sponsor_row, html)
-        self.assertIn(frequency_row, html)
         self.assertIn(monitors_row, html)
         self.assertIn(threshold_row, html)
-
-        self.assertLess(html.index(sponsor_row), html.index(frequency_row))
-        self.assertLess(html.index(frequency_row), html.index(threshold_row))
+        self.assertLess(html.index(sponsor_row), html.index(threshold_row))
         self.assertLess(html.index(threshold_row), html.index(monitors_row))
 
     def test_render_form_threshold_field(self):
@@ -747,7 +762,7 @@ class RenderFormTests(unittest.TestCase):
             {'email': 'user@example.com', 'region': 'us-east-1'},
             ['example.com'],
             {'example'},
-            {'sponsor': 'Basic', 'frequency': 'Daily', 'monitors': '1', 'threshold': '100'},
+            {'sponsor': 'Basic', 'monitors': '1', 'threshold': '100'},
         )
 
         self.assertIn('<strong>Threshold:</strong> 100', html)
@@ -768,7 +783,6 @@ class UserExtraFieldsTests(unittest.TestCase):
                         'sk': 'OSTIN#user@example.com#',
                         'email': 'user@example.com',
                         'sponsor': 'Premium',
-                        'frequency': 'Daily',
                         'monitors': 5,
                     }]
                 }
@@ -777,7 +791,6 @@ class UserExtraFieldsTests(unittest.TestCase):
         fields = home.get_user_extra_fields(table, 'user@example.com')
 
         self.assertEqual(fields['sponsor'], 'Premium')
-        self.assertEqual(fields['frequency'], 'Daily')
         self.assertEqual(fields['monitors'], '5')
         self.assertNotIn('pk', fields)
         self.assertNotIn('sk', fields)
@@ -863,7 +876,7 @@ class RenderResultTests(unittest.TestCase):
         html = home.render_result('Invalid domain', success=False, authorization_header='token')
         self.assertIn('<style>', html)
         self.assertIn('background: #f4f7fb;', html)
-        self.assertIn('Lunker Logo', html)
+        self.assertIn('OSINT Logo', html)
 
     def test_render_result_normalizes_api_endpoint_to_home_path(self):
         with patch.object(home, 'API_ENDPOINT', 'https://api.test'):
@@ -874,6 +887,29 @@ class RenderResultTests(unittest.TestCase):
         with patch.object(home, 'LOGOUT_ENDPOINT', 'https://hello.dev.osint.4n6ir.com/logout'):
             html = home.render_result('Invalid domain', success=False, authorization_header='token')
         self.assertIn('window.location.assign("https://hello.dev.osint.4n6ir.com/auth?action=logout")', html)
+
+    def test_render_result_success_includes_help_button(self):
+        html = home.render_result('Domain saved', success=True, authorization_header='token', operation='submission')
+        self.assertIn('<button class="help-button" type="button" title="OSINT Help" onclick="toggleHelp()">?</button>', html)
+
+    def test_render_result_failure_includes_help_button(self):
+        html = home.render_result('Invalid domain', success=False, authorization_header='token', operation='submission')
+        self.assertIn('<button class="help-button" type="button" title="OSINT Help" onclick="toggleHelp()">?</button>', html)
+
+    def test_render_result_help_includes_easy_dismiss_controls(self):
+        html = home.render_result('Invalid domain', success=False, authorization_header='token', operation='submission')
+        self.assertIn('onclick="closeHelp()"', html)
+        self.assertIn('class="help-modal-overlay"', html)
+        self.assertIn('<h2 style="text-align:center">OSINT Help</h2>', html)
+        self.assertIn("window.addEventListener('click'", html)
+        self.assertNotIn("window.addEventListener('keydown'", html)
+
+    def test_render_form_help_uses_sticky_footer(self):
+        html = home.render_form('token', {'email': 'user@example.com', 'region': 'us-east-1'}, ['example.com'], {'example'})
+        self.assertIn('.help-modal-overlay {', html)
+        self.assertIn('.help-modal-overlay.open {', html)
+        self.assertIn('<h2 style="text-align:center">OSINT Help</h2>', html)
+        self.assertNotIn('class="help-dismiss"', html)
 
 
 class CreateHandlerTests(unittest.TestCase):
