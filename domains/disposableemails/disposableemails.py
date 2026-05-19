@@ -16,7 +16,7 @@ def extract_sld(domain):
     if len(parts) == 1:
         return parts[0]
 
-    return parts[-2]
+    return '.'.join(parts[:-1])
 
 
 def extract_tld(domain):

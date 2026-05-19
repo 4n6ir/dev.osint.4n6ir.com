@@ -27,7 +27,7 @@ def _normalize_domain(value):
 def _extract_sld(domain):
     parts = [part for part in domain.split('.') if part]
     if len(parts) >= 2:
-        return parts[-2]
+        return '.'.join(parts[:-1])
     if len(parts) == 1:
         return parts[0]
     return ''

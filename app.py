@@ -35,6 +35,7 @@ from osint.domains.osint_urlhaus import OsintUrlHaus
 from osint.osint_home import OsintHome
 from osint.osint_api import OsintApi
 from osint.osint_search import OsintSearch
+from osint.osint_insert import OsintInsert
 
 app = cdk.App()
 
@@ -115,6 +116,20 @@ db_stack = OsintDb(
         qualifier = Config.CDK_QUALIFIER
     )
 )
+
+insert_stack = OsintInsert(
+    app, 'OsintInsert',
+    watchlist_table = db_stack.watchlist,
+    env = cdk.Environment(
+        account = os.getenv('CDK_DEFAULT_ACCOUNT'),
+        region = Config.IDP_REGION
+    ),
+    synthesizer = cdk.DefaultStackSynthesizer(
+        qualifier = Config.CDK_QUALIFIER
+    )
+)
+
+insert_stack.add_dependency(db_stack)
 
 vpc_stack = OsintVpc(
     app, 'OsintVpc',

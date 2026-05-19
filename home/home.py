@@ -1539,13 +1539,15 @@ def _render_form(authorization_header, identity, domains=None, matched_slds=None
                 f'<li><a class="inline-link{matched_class}" data-domain="{safe_domain}" href="#" onclick="showDomain({domain_literal}); return false;">{safe_domain}</a></li>'
             )
         domains_markup = ''.join(rendered_domain_rows)
+        domains_list_tag = 'ol'
     else:
         domains_markup = '<li>Empty!</li>'
+        domains_list_tag = 'ul'
 
     domains_section = (
         '<section class="watchlist-list">'
         '<h2>Watchlist</h2>'
-        f'<ol>{domains_markup}</ol>'
+        f'<{domains_list_tag}>{domains_markup}</{domains_list_tag}>'
         '</section>'
     )
 

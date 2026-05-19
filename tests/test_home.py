@@ -590,7 +590,7 @@ class RenderFormTests(unittest.TestCase):
         self.assertIn('Gone Fishing!', html)
         self.assertIn('user@example.com', html)
         self.assertNotIn('<strong>Region:</strong>', html)
-        self.assertIn('Empty!', html)
+        self.assertIn('<ul><li>Empty!</li></ul>', html)
 
     def test_render_form_includes_configuration_settings_between_email_and_sponsor(self):
         html = home.render_form(

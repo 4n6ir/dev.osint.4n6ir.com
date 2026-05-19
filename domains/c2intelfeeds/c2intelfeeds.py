@@ -7,7 +7,7 @@ import tempfile
 
 
 def extract_sld(domain):
-    # Keep subdomains in the original domain field, but derive SLD from the registrable part.
+    # Keep subdomains in the SLD field with dots preserved
     hostname = domain.strip().strip('.').lower()
     parts = [part for part in hostname.split('.') if part]
 
@@ -17,7 +17,7 @@ def extract_sld(domain):
     if len(parts) == 1:
         return parts[0]
 
-    return parts[-2]
+    return '.'.join(parts[:-1])
 
 
 def extract_tld(domain):
