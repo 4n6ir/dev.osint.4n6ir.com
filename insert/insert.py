@@ -1,7 +1,7 @@
 import boto3
 import json
 import os
-from datetime import datetime
+from datetime import datetime, timezone
 from botocore.exceptions import BotoCoreError, ClientError
 
 dynamodb = boto3.client('dynamodb')
@@ -14,6 +14,22 @@ SEARCH_SQS_URL = os.environ['SEARCH_SQS_URL']
 
 def _subscription_exists(subscription_item):
     return bool(subscription_item)
+
+
+def _get_subscription_item(pk, email):
+    normalized_email = str(email or '').strip().lower()
+    if not normalized_email:
+        return {}
+
+    subscription_sk = f'OSINT#DM#{normalized_email}#'
+    subscription_result = dynamodb.get_item(
+        TableName=SUBSCRIPTION_TABLE,
+        Key={
+            'pk': {'S': pk},
+            'sk': {'S': subscription_sk}
+        }
+    )
+    return subscription_result.get('Item', {})
 
 def handler(event, context):
     del context
@@ -39,20 +55,12 @@ def handler(event, context):
             }
         )
 
-        current_date = datetime.utcnow().strftime('%Y-%m-%d')
+        current_date = datetime.now(timezone.utc).strftime('%Y-%m-%d')
         lastday = state_response.get('Item', {}).get('lastday', {}).get('S')
 
         if lastday != current_date:
-            subscription_sk = f'OSINT#DM#{email}#'
-            subscription_result = dynamodb.get_item(
-                TableName=SUBSCRIPTION_TABLE,
-                Key={
-                    'pk': {'S': pk},
-                    'sk': {'S': subscription_sk}
-                }
-            )
-
-            has_subscription = _subscription_exists(subscription_result.get('Item'))
+            subscription_item = _get_subscription_item(pk, email)
+            has_subscription = _subscription_exists(subscription_item)
 
             message = {
                 'domain': domain,

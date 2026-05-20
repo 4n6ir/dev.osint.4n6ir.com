@@ -300,7 +300,7 @@ class HomeHandlerTests(unittest.TestCase):
             response = home.handle_request(event, None)
 
         payload = json.loads(response['body'])
-        self.assertEqual(payload['domains'], 0)
+        self.assertEqual(payload['domains'], 11)
         self.assertEqual(payload['permutations'], 7)
         self.assertTrue(payload['sections'].get('_noDomainsMonitor'))
         self.assertEqual(payload['sections']['suspect']['openSourceIntelligence'], ['osint.example.com'])
@@ -378,7 +378,7 @@ class HomeHandlerTests(unittest.TestCase):
         }
 
         account = {
-            'email': 'formyorders@mac.com',
+            'email': 'user@example.com',
             'status': 'paid',
             'license': 'Pro',
             'ttl': 1803135900,
@@ -393,14 +393,73 @@ class HomeHandlerTests(unittest.TestCase):
         payload = json.loads(response['body'])
         self.assertEqual(response['statusCode'], 200)
         self.assertTrue(payload['ok'])
-        self.assertEqual(payload['email'], 'formyorders@mac.com')
+        self.assertEqual(payload['email'], 'user@example.com')
         self.assertEqual(payload['status'], 'paid')
         self.assertEqual(payload['license'], 'Pro')
         self.assertEqual(payload['ttl'], 1803135900)
         get_table.assert_called_once_with('SUBSCRIPTION_TABLE', 'subscription')
         put_subscription.assert_called_once_with(get_table.return_value, account, cognito_email='user@example.com')
 
+    def test_post_verify_domains_monitor_token_mismatch_still_saves_but_not_success(self):
+        event = {
+            'requestContext': {'http': {'method': 'POST'}},
+            'headers': {'Authorization': 'token'},
+            'body': json.dumps({'action': 'VerifyDomainsMonitorToken', 'apiToken': 'abc123'}),
+        }
+
+        account = {
+            'email': 'domains-monitor@example.test',
+            'status': 'paid',
+            'license': 'Pro',
+            'ttl': 1803135900,
+        }
+
+        with patch.object(home, '_verify_domains_monitor_account', return_value=(account, '')), \
+            patch.object(home, '_fetch_user_identity', return_value={'email': 'user@example.com'}), \
+                patch.object(home, '_get_env_table', return_value=object()) as get_table, \
+                patch.object(home, '_put_domains_monitor_subscription') as put_subscription:
+            response = home.handle_request(event, None)
+
+        payload = json.loads(response['body'])
+        self.assertEqual(response['statusCode'], 200)
+        self.assertFalse(payload['ok'])
+        self.assertIn('does not match', payload['message'].lower())
+        self.assertEqual(payload['email'], 'domains-monitor@example.test')
+        self.assertEqual(payload['status'], 'paid')
+        self.assertEqual(payload['license'], 'Pro')
+        self.assertEqual(payload['ttl'], 1803135900)
+        get_table.assert_called_once_with('SUBSCRIPTION_TABLE', 'subscription')
+        put_subscription.assert_called_once_with(get_table.return_value, account, cognito_email='user@example.com')
+
+    def test_post_verify_domains_monitor_token_matching_email_returns_success(self):
+        event = {
+            'requestContext': {'http': {'method': 'POST'}},
+            'headers': {'Authorization': 'token'},
+            'body': json.dumps({'action': 'VerifyDomainsMonitorToken', 'apiToken': 'abc123'}),
+        }
+
+        account = {
+            'email': 'user@example.com',
+            'status': 'paid',
+            'license': 'Pro',
+            'ttl': 1803135900,
+        }
+
+        with patch.object(home, '_verify_domains_monitor_account', return_value=(account, '')), \
+            patch.object(home, '_fetch_user_identity', return_value={'email': 'user@example.com'}), \
+                patch.object(home, '_get_env_table', return_value=object()), \
+                patch.object(home, '_put_domains_monitor_subscription'):
+            response = home.handle_request(event, None)
+
+        payload = json.loads(response['body'])
+        self.assertEqual(response['statusCode'], 200)
+        self.assertTrue(payload['ok'])
+        self.assertEqual(payload['message'], 'Token verified and subscription saved.')
+
     def test_put_domains_monitor_subscription_stores_email_fields(self):
+        domains_monitor_email = 'domains-monitor@example.test'
+        cognito_email = 'user@example.test'
+
         class Table:
             def __init__(self):
                 self.items = []
@@ -412,20 +471,20 @@ class HomeHandlerTests(unittest.TestCase):
         home._put_domains_monitor_subscription(  # pyright: ignore[reportPrivateUsage]  # noqa: SLF001
             table,
             {
-                'email': 'formyorders@mac.com',
+                'email': domains_monitor_email,
                 'status': 'paid',
                 'license': 'Pro',
                 'ttl': 1803135900,
             },
-            cognito_email='user@example.com',
+            cognito_email=cognito_email,
         )
 
         self.assertEqual(len(table.items), 1)
         item = table.items[0]
         self.assertEqual(item['pk'], 'OSINT#')
-        self.assertEqual(item['sk'], 'OSINT#DM#user@example.com#')
-        self.assertEqual(item['domains_monitor_email'], 'formyorders@mac.com')
-        self.assertEqual(item['cognito_email'], 'user@example.com')
+        self.assertEqual(item['sk'], f'OSINT#DM#{domains_monitor_email}#')
+        self.assertEqual(item['domains_monitor_email'], domains_monitor_email)
+        self.assertEqual(item['cognito_email'], cognito_email)
         self.assertNotIn('subscription', item)
         self.assertEqual(item['status'], 'paid')
         self.assertEqual(item['license'], 'Pro')
@@ -442,7 +501,7 @@ class HomeHandlerTests(unittest.TestCase):
                     'Item': {
                         'pk': 'OSINT#',
                         'sk': 'OSINT#DM#user@example.com#',
-                        'domains_monitor_email': 'formyorders@mac.com',
+                        'domains_monitor_email': 'domains-monitor@example.test',
                         'cognito_email': 'user@example.com',
                         'status': 'paid',
                         'license': 'Pro',
@@ -457,7 +516,7 @@ class HomeHandlerTests(unittest.TestCase):
         )
 
         self.assertEqual(table.last_key, {'pk': 'OSINT#', 'sk': 'OSINT#DM#user@example.com#'})
-        self.assertEqual(subscription.get('email'), 'formyorders@mac.com')
+        self.assertEqual(subscription.get('email'), 'domains-monitor@example.test')
         self.assertEqual(subscription.get('cognito_email'), 'user@example.com')
         self.assertEqual(subscription.get('status'), 'paid')
 

@@ -4,7 +4,7 @@ import importlib
 import json
 import os
 import unittest
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from unittest.mock import patch
 
 
@@ -65,7 +65,7 @@ class InsertLambdaTests(unittest.TestCase):
         self.insert_lambda = importlib.reload(self.insert_lambda)
 
     def test_skips_when_lastday_is_today(self):
-        today = datetime.utcnow().strftime('%Y-%m-%d')
+        today = datetime.now(timezone.utc).strftime('%Y-%m-%d')
         fake_dynamodb = FakeDynamoDbClient(
             responses=[
                 {'Item': {'lastday': {'S': today}}},
@@ -82,7 +82,7 @@ class InsertLambdaTests(unittest.TestCase):
         self.assertEqual(len(fake_dynamodb.put_item_calls), 0)
 
     def test_enqueues_and_updates_state_when_due_and_subscription_active(self):
-        yesterday = (datetime.utcnow() - timedelta(days=1)).strftime('%Y-%m-%d')
+        yesterday = (datetime.now(timezone.utc) - timedelta(days=1)).strftime('%Y-%m-%d')
         fake_dynamodb = FakeDynamoDbClient(
             responses=[
                 {'Item': {'lastday': {'S': yesterday}}},
@@ -113,7 +113,7 @@ class InsertLambdaTests(unittest.TestCase):
         self.assertEqual(put_call['Item']['sk']['S'], 'OSINT#alice@example.com#acme.test#')
 
     def test_enqueues_with_inactive_subscription_when_due(self):
-        yesterday = (datetime.utcnow() - timedelta(days=1)).strftime('%Y-%m-%d')
+        yesterday = (datetime.now(timezone.utc) - timedelta(days=1)).strftime('%Y-%m-%d')
         fake_dynamodb = FakeDynamoDbClient(
             responses=[
                 {'Item': {'lastday': {'S': yesterday}}},

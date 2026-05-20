@@ -17,7 +17,7 @@ ITEMS = [
     'malware'
 ]
 
-FULL_LIST_ITEM = 'full'
+#FULL_LIST_ITEM = 'full'
 
 
 def _normalize_domain(value):
@@ -154,28 +154,28 @@ def handler(event, context):
 
         downloaded.append(fname)
 
-    print('Downloading full list zip...')
+    #print('Downloading full list zip...')
 
-    full_zip_url = 'https://domains-monitor.com/api/v1/'+login['token']+'/get/full/list/zip/'
-    full_zip_name = f'{FULL_LIST_ITEM}.zip'
-    full_zip_path = f'/tmp/{full_zip_name}'
+    #full_zip_url = 'https://domains-monitor.com/api/v1/'+login['token']+'/get/full/list/zip/'
+    #full_zip_name = f'{FULL_LIST_ITEM}.zip'
+    #full_zip_path = f'/tmp/{full_zip_name}'
 
-    _download_to_file(session, full_zip_url, headers, full_zip_path)
-    print(f'Download complete: {full_zip_name}')
+    #_download_to_file(session, full_zip_url, headers, full_zip_path)
+    #print(f'Download complete: {full_zip_name}')
 
-    try:
-        s3.upload_file(
-            full_zip_path,
-            os.environ['S3_ZIPPED_BUCKET_NAME'],
-            full_zip_name,
-            ExtraArgs = {
-                'ContentType': 'application/zip'
-            }
-        )
-    finally:
-        if os.path.exists(full_zip_path):
-            os.remove(full_zip_path)
-            print(f'Cleaned up: {full_zip_name}')
+    #try:
+    #    s3.upload_file(
+    #        full_zip_path,
+    #        os.environ['S3_ZIPPED_BUCKET_NAME'],
+    #        full_zip_name,
+    #        ExtraArgs = {
+    #            'ContentType': 'application/zip'
+    #        }
+    #    )
+    #finally:
+    #    if os.path.exists(full_zip_path):
+    #        os.remove(full_zip_path)
+    #        print(f'Cleaned up: {full_zip_name}')
 
     session.close()
 
@@ -185,7 +185,7 @@ def handler(event, context):
             'message': 'Downloaded',
             'count': len(downloaded),
             'files': downloaded,
-            'zip_file': full_zip_name,
-            'zip_bucket': os.environ['S3_ZIPPED_BUCKET_NAME']
+            #'zip_file': full_zip_name,
+            #'zip_bucket': os.environ['S3_ZIPPED_BUCKET_NAME']
         })
     }

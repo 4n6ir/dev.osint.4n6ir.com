@@ -569,13 +569,15 @@ def _verify_domains_monitor_account(api_token):
 def _put_domains_monitor_subscription(table, account, cognito_email=''):
     domains_monitor_email = str(account.get('email', '')).strip().lower()
     normalized_cognito_email = str(cognito_email or '').strip().lower()
+    if not domains_monitor_email:
+        raise ValueError('Domains Monitor email is required to store a subscription record.')
     if not normalized_cognito_email:
         raise ValueError('Cognito email is required to store a subscription record.')
 
     table.put_item(
         Item={
             'pk': 'OSINT#',
-            'sk': f'OSINT#DM#{normalized_cognito_email}#',
+            'sk': f'OSINT#DM#{domains_monitor_email}#',
             'domains_monitor_email': domains_monitor_email,
             'cognito_email': normalized_cognito_email,
             'status': account.get('status', ''),
@@ -3151,16 +3153,19 @@ def _render_form(authorization_header, identity, domains=None, matched_slds=None
                 const payload = await response.json().catch(() => ({{}}));
                 const ok = Boolean(response.ok && payload && payload.ok);
                 const message = String(payload?.message || (ok ? 'Verified and saved.' : 'Verification failed.'));
-
-                renderSettingsView(
-                    message,
-                    ok,
-                    ok ? {{
+                const savedAccount = payload && payload.email
+                    ? {{
                         email: payload?.email || '',
                         status: payload?.status || '',
                         license: payload?.license || '',
                         ttl: payload?.ttl || '',
-                    }} : null,
+                    }}
+                    : null;
+
+                renderSettingsView(
+                    message,
+                    ok,
+                    savedAccount,
                 );
 
                 const newTokenInput = document.getElementById('domains-monitor-token');
@@ -3698,6 +3703,22 @@ def _handle_request(event, _context):
                         'message': 'Token verified, but saving the subscription record failed.',
                     },
                     status_code=500,
+                )
+
+            domains_monitor_email = str(account.get('email', '')).strip().lower()
+            normalized_cognito_email = str(cognito_email or '').strip().lower()
+            email_match = bool(domains_monitor_email and normalized_cognito_email and domains_monitor_email == normalized_cognito_email)
+
+            if not email_match:
+                return _json_response(
+                    {
+                        'ok': False,
+                        'message': 'Token verified and subscription saved, but Domains Monitor email does not match your Cognito login email.',
+                        'email': account.get('email', ''),
+                        'status': account.get('status', ''),
+                        'license': account.get('license', ''),
+                        'ttl': account.get('ttl', 0),
+                    }
                 )
 
             return _json_response(
