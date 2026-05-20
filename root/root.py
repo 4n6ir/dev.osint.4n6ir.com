@@ -225,7 +225,7 @@ def handler(_event, _context):
         <p>Sign in to continue to the fishing grounds.</p>
         <a href="{login_url}">Sign In</a>
         <p class="disclaimer">
-            Disclaimer: This service is provided as-is with no warranty or liability for losses, interruptions, or actions taken from its data. By signing in, you consent to receive email messages required for login and operational alerts, including alert digests and account/security notifications. Privacy: We only use your email for login and service alerts; we do not sell personal data. Third-party subscriptions are not provided as part of this service and must be obtained directly by you.
+            Disclaimer: This service is provided as-is with no warranty or liability for losses, interruptions, or actions taken from its data. By signing in, you consent to receive email messages required for login and operational alerts, including alert digests and account/security notifications. Privacy: We only use your email for login and service alerts; we do not sell personal data. Third-party subscriptions are not provided as part of this service.
         </p>
     </main>
     <script>
