@@ -3,6 +3,7 @@ from aws_cdk import (
     Duration,
     RemovalPolicy,
     Stack,
+    aws_dynamodb as _dynamodb,
     aws_ec2 as _ec2,
     aws_iam as _iam,
     aws_lambda as _lambda,
@@ -17,7 +18,17 @@ from constructs import Construct
 
 class OsintSearch(Stack):
 
-    def __init__(self, scope: Construct, construct_id: str, vpc: _ec2.IVpc, search_queue: _sqs.IQueue, **kwargs) -> None:
+    def __init__(
+        self,
+        scope: Construct,
+        construct_id: str,
+        vpc: _ec2.IVpc,
+        search_queue: _sqs.IQueue,
+        watchlist_table: _dynamodb.ITableV2,
+        osint_table: _dynamodb.ITableV2,
+        users_table: _dynamodb.ITableV2,
+        **kwargs,
+    ) -> None:
         super().__init__(scope, construct_id, **kwargs)
 
         account = Stack.of(self).account
@@ -143,6 +154,9 @@ class OsintSearch(Stack):
             handler='search.handler',
             environment={
                 'S3_SQLITE_BUCKET_NAME': sqlite_bucket_name,
+                'WATCHLIST_TABLE': watchlist_table.table_name,
+                'OSINT_TABLE': osint_table.table_name,
+                'USERS_TABLE': users_table.table_name,
             },
             timeout=Duration.seconds(900),
             memory_size=3008,
@@ -156,6 +170,10 @@ class OsintSearch(Stack):
             ),
             allow_public_subnet=False,
         )
+
+        watchlist_table.grant_read_write_data(role)
+        osint_table.grant_read_write_data(role)
+        users_table.grant_read_data(role)
 
         _logs.LogGroup(
             self,

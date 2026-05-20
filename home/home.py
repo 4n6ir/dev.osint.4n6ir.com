@@ -1079,6 +1079,57 @@ def _query_paginated_domains(table_identifier, sld):
     return sorted(set(all_domains))
 
 
+def _query_osint_domains(email, domain):
+    normalized_email = str(email or '').strip().lower()
+    normalized_domain = _normalize_domain(domain)
+    if not normalized_email or normalized_email == 'unknown' or not normalized_domain:
+        return []
+
+    table_identifiers = _resolve_table_identifiers('OSINT_TABLE')
+    if not table_identifiers:
+        table_identifiers = ['osint']
+
+    all_domains = []
+    prefix = f'OSINT#{normalized_email}#{normalized_domain}#'
+    for table_identifier in table_identifiers:
+        query_kwargs = {
+            'TableName': table_identifier,
+            'KeyConditionExpression': 'pk = :pk AND begins_with(sk, :sk)',
+            'ExpressionAttributeValues': {
+                ':pk': {'S': 'OSINT#'},
+                ':sk': {'S': prefix},
+            },
+            'ProjectionExpression': '#result, #domain, #sk',
+            'ExpressionAttributeNames': {
+                '#result': 'result',
+                '#domain': 'domain',
+                '#sk': 'sk',
+            },
+        }
+
+        while True:
+            response = DYNAMODB_CLIENT.query(**query_kwargs)
+            for item in response.get('Items', []):
+                result_value = _normalize_domain(item.get('result', {}).get('S', ''))
+                if result_value:
+                    all_domains.append(result_value)
+                    continue
+
+                fallback_domain = _normalize_domain(item.get('domain', {}).get('S', ''))
+                if fallback_domain:
+                    all_domains.append(fallback_domain)
+
+            last_evaluated_key = response.get('LastEvaluatedKey')
+            if not last_evaluated_key:
+                break
+            query_kwargs['ExclusiveStartKey'] = last_evaluated_key
+
+        if all_domains:
+            break
+
+    return sorted(set(all_domains))
+
+
 def _load_section_domains(sld, *env_keys):
     table_identifiers = _resolve_table_identifiers(*env_keys)
     if not table_identifiers:
@@ -1258,14 +1309,14 @@ def _get_search_field_matches(domains):
     return normalized_slds.intersection(search_fields)
 
 
-def _get_domain_sections(domain):
+def _get_domain_sections(domain, email=''):
     normalized_domain = _normalize_domain(domain)
     is_valid, _ = _validate_domain(normalized_domain)
     if not is_valid:
         return {}
 
     sld, _ = _split_domain(normalized_domain)
-    osint = _load_section_domains(sld, 'WM_OSINT')
+    osint = _query_osint_domains(email, normalized_domain)
     malware = _load_section_domains(sld, 'WM_MALWARE')
     suspect_domains = _partition_suspect_domains(osint, malware)
 
@@ -1471,8 +1522,26 @@ def _get_domain_domains(domain):
     return sorted(set(collected_domains))
 
 
-def _get_domain_count(domain):
-    return len(_get_domain_domains(domain))
+def _get_domain_count(domain, email=''):
+    return len(_query_osint_domains(email, domain))
+
+
+def _domain_has_priority_entries(sections):
+    if not isinstance(sections, dict):
+        return False
+
+    suspect = sections.get('suspect') if isinstance(sections.get('suspect'), dict) else {}
+    new_regs = sections.get('newRegistrations') if isinstance(sections.get('newRegistrations'), dict) else {}
+    expired_regs = sections.get('expiredRegistrations') if isinstance(sections.get('expiredRegistrations'), dict) else {}
+
+    return any(
+        [
+            bool(suspect.get('openSourceIntelligence')),
+            bool(suspect.get('domainsMonitorSubscription')),
+            bool(new_regs.get('daily')),
+            bool(expired_regs.get('daily')),
+        ]
+    )
 
 
 def _normalize_domain_list(domains):
@@ -1499,12 +1568,17 @@ def _get_matched_slds(domains):
     return matched_slds
 
 
-def _render_form(authorization_header, identity, domains=None, matched_slds=None, user_extra_fields=None, domains_monitor_subscription=None):
+def _render_form(authorization_header, identity, domains=None, matched_slds=None, user_extra_fields=None, domains_monitor_subscription=None, highlighted_domains=None):
     auth_header_json = json.dumps(authorization_header)
     api_endpoint_json = json.dumps(_resolve_home_api_endpoint(API_ENDPOINT))
     logout_endpoint_json = json.dumps(_resolve_logout_endpoint(LOGOUT_ENDPOINT))
     safe_email = html.escape(identity.get('email', 'unknown'))
     normalized_domains = _normalize_domain_list(domains)
+    highlighted_domain_set = {
+        _normalize_domain(value)
+        for value in (highlighted_domains or set())
+        if _normalize_domain(value)
+    }
     normalized_matched_slds = {
         str(value).strip().lower()
         for value in (matched_slds or set())
@@ -1544,9 +1618,10 @@ def _render_form(authorization_header, identity, domains=None, matched_slds=None
             safe_domain = html.escape(domain)
             sld, _ = _split_domain(domain)
             matched_class = ' matched-domain' if sld in normalized_matched_slds else ''
+            bold_class = ' priority-domain' if domain in highlighted_domain_set else ''
             domain_literal = html.escape(json.dumps(domain), quote=True)
             rendered_domain_rows.append(
-                f'<li><a class="inline-link{matched_class}" data-domain="{safe_domain}" href="#" onclick="showDomain({domain_literal}); return false;">{safe_domain}</a></li>'
+                f'<li><a class="inline-link{matched_class}{bold_class}" data-domain="{safe_domain}" href="#" onclick="showDomain({domain_literal}); return false;">{safe_domain}</a></li>'
             )
         domains_markup = ''.join(rendered_domain_rows)
         domains_list_tag = 'ol'
@@ -1660,6 +1735,10 @@ def _render_form(authorization_header, identity, domains=None, matched_slds=None
         .matched-domain {{
             font-weight: 700;
             color: #b42318;
+        }}
+
+        .priority-domain {{
+            font-weight: 700;
         }}
 
         .watchlist-list ol {{
@@ -2549,9 +2628,20 @@ def _render_form(authorization_header, identity, domains=None, matched_slds=None
 
             const safeExactTerms = (Array.isArray(exactTerms) ? exactTerms : [exactTerms])
                 .map(term => normalizeDomainKey(term))
-                .filter(term => term)
-                .sort((a, b) => b.length - a.length);
-            safeExactTerms.forEach(term => markSubstringMatches(styleMap, normalizedText, term, 2));
+                .filter(term => term);
+            
+            // Only mark the SLD part (before the first dot) if it exactly matches
+            if (safeExactTerms.length > 0) {{
+                const dotIndex = normalizedText.indexOf('.');
+                const domainSld = dotIndex > 0 ? normalizedText.substring(0, dotIndex) : normalizedText;
+                
+                if (safeExactTerms.some(term => term === domainSld)) {{
+                    // Mark the entire SLD part as styleCode 2 (exact match)
+                    for (let idx = 0; idx < dotIndex; idx += 1) {{
+                        styleMap[idx] = 2;
+                    }}
+                }}
+            }}
 
             if (!styleMap.some(value => value > 0)) {{
                 return escapeHtml(rawText);
@@ -3475,6 +3565,14 @@ def _handle_request(event, _context):
 
         domains = _list_watchlist_domains(watchlist_table, email)
         matched_slds = _get_matched_slds(domains)
+        highlighted_domains = set()
+        for domain in domains:
+            try:
+                sections = _get_domain_sections(domain, email)
+                if _domain_has_priority_entries(sections):
+                    highlighted_domains.add(domain)
+            except (BotoCoreError, ClientError, KeyError, TypeError, ValueError):
+                continue
         user_extra_fields = _get_user_extra_fields(users_table, email)
         domains_monitor_subscription = _get_domains_monitor_subscription(subscription_table, email)
 
@@ -3485,6 +3583,7 @@ def _handle_request(event, _context):
             matched_slds,
             user_extra_fields,
             domains_monitor_subscription,
+            highlighted_domains,
         )
         return _html_response(html_body)
 
@@ -3509,9 +3608,9 @@ def _handle_request(event, _context):
             try:
                 subscription_table = _get_env_table('SUBSCRIPTION_TABLE', 'subscription')
                 has_domains_monitor = bool(_get_domains_monitor_subscription(subscription_table, email))
-                sections = _get_domain_sections(entry)
+                sections = _get_domain_sections(entry, email)
                 permutations = _get_permutation_count(entry, email)
-                domains = _get_domain_count(entry) if has_domains_monitor else 0
+                domains = _get_domain_count(entry, email)
 
                 if not isinstance(sections, dict):
                     sections = {}

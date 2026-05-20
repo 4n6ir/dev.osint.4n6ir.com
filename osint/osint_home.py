@@ -24,6 +24,7 @@ class OsintHome(Stack):
             f'arn:aws:dynamodb:{region}:{account}:table/users',
             f'arn:aws:dynamodb:{region}:{account}:table/watchlist',
             f'arn:aws:dynamodb:{region}:{account}:table/subscription',
+            f'arn:aws:dynamodb:{region}:{account}:table/osint',
         ]
 
         # Requests layer
@@ -73,7 +74,8 @@ class OsintHome(Stack):
             environment = dict(
                 API_ENDPOINT = f"https://{Config.API_DOMAIN}/home",
                 LOGOUT_ENDPOINT = f"https://{Config.API_DOMAIN}/auth?action=logout",
-                USER_INFO_ENDPOINT = f"https://{Config.SUBDOMAIN}/oauth2/userInfo"
+                USER_INFO_ENDPOINT = f"https://{Config.SUBDOMAIN}/oauth2/userInfo",
+                OSINT_TABLE = 'osint',
             ),
             timeout = Duration.seconds(30),
             memory_size = 256,

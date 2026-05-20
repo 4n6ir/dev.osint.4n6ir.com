@@ -1,0 +1,115 @@
+# pyright: reportPrivateUsage=none
+
+import importlib
+import os
+import unittest
+from unittest.mock import patch
+
+
+os.environ.setdefault('AWS_EC2_METADATA_DISABLED', 'true')
+os.environ.setdefault('AWS_DEFAULT_REGION', 'us-east-1')
+os.environ.setdefault('AWS_REGION', 'us-east-1')
+os.environ.setdefault('WATCHLIST_TABLE', 'watchlist-table')
+os.environ.setdefault('OSINT_TABLE', 'osint-table')
+os.environ.setdefault('USERS_TABLE', 'users-table')
+
+
+class _FakeBatchWriter:
+    def __init__(self):
+        self.put_items = []
+        self.delete_keys = []
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, exc_type, exc, tb):
+        return False
+
+    def put_item(self, Item):
+        self.put_items.append(Item)
+
+    def delete_item(self, Key):
+        self.delete_keys.append(Key)
+
+
+class _FakeTable:
+    def __init__(self):
+        self.writer = _FakeBatchWriter()
+
+    def batch_writer(self):
+        return self.writer
+
+
+class SearchLambdaTests(unittest.TestCase):
+    def setUp(self):
+        self.search_lambda = importlib.import_module('search.search')
+        self.search_lambda = importlib.reload(self.search_lambda)
+        self.search_lambda.TABLE_CACHE.clear()
+
+    def test_threshold_exceeded_turns_permutation_off_and_reruns(self):
+        watchlist_item = {
+            'sld': 'alpha',
+            'permutations': [
+                {'permutation': 'bad', 'enabled': 'ON', 'count': 0},
+            ],
+        }
+
+        first_counts = {'alpha': 1, 'bad': 5}
+        second_counts = {'alpha': 1}
+        final_rows = {
+            'alpha': [('alpha', 'com', 'https://source/alpha')],
+        }
+
+        with patch.object(self.search_lambda, '_get_watchlist_item', return_value=watchlist_item), \
+                patch.object(self.search_lambda, '_get_user_threshold', return_value=1), \
+                patch.object(self.search_lambda, '_sqlite_count_terms', side_effect=[first_counts, second_counts]) as sqlite_count_terms, \
+                patch.object(self.search_lambda, '_sqlite_fetch_rows', return_value=final_rows) as sqlite_fetch_rows, \
+                patch.object(self.search_lambda, '_update_watchlist_permutations') as update_watchlist, \
+                patch.object(self.search_lambda, '_list_osint_domains', return_value={}), \
+                patch.object(self.search_lambda, '_sync_osint_table', return_value=(1, 0)) as sync_osint:
+            self.search_lambda._process_message('alpha.com', 'user@example.com', 'NO', 'YES')
+
+        self.assertEqual(sqlite_count_terms.call_count, 2)
+        self.assertEqual(sqlite_count_terms.call_args_list[0].args[1], {'bad'})
+        self.assertEqual(sqlite_count_terms.call_args_list[1].args[1], set())
+        sqlite_fetch_rows.assert_called_once_with('alpha', set())
+        self.assertEqual(update_watchlist.call_count, 2)
+
+        first_update_permutations = update_watchlist.call_args_list[0].args[2]
+        self.assertEqual(first_update_permutations[0]['permutation'], 'bad')
+        self.assertEqual(first_update_permutations[0]['enabled'], 'OFF')
+
+        self.assertEqual(sync_osint.call_count, 1)
+
+    def test_sync_osint_table_uses_batch_writes(self):
+        fake_table = _FakeTable()
+        sqlite_results = {
+            'new.com': ('new', 'com', 'https://source/new'),
+            'keep.com': ('keep', 'com', 'https://source/keep'),
+        }
+        stored_items = {
+            'keep.com': 'OSINT#user@example.com#alpha.com#keep.com#',
+            'old.com': 'OSINT#user@example.com#alpha.com#old.com#',
+        }
+
+        with patch.object(self.search_lambda, '_get_table', return_value=fake_table):
+            added, removed = self.search_lambda._sync_osint_table(
+                email='user@example.com',
+                domain='alpha.com',
+                sqlite_results=sqlite_results,
+                stored_items=stored_items,
+            )
+
+        self.assertEqual(added, 1)
+        self.assertEqual(removed, 1)
+        self.assertEqual(len(fake_table.writer.put_items), 1)
+        self.assertEqual(fake_table.writer.put_items[0]['result'], 'new.com')
+        self.assertEqual(len(fake_table.writer.delete_keys), 1)
+        self.assertEqual(
+            fake_table.writer.delete_keys[0]['sk'],
+            'OSINT#user@example.com#alpha.com#old.com#',
+        )
+
+
+if __name__ == '__main__':
+    unittest.main()

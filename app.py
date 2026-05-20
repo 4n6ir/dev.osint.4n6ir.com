@@ -187,6 +187,9 @@ search_stack = OsintSearch(
     app, 'OsintSearch',
     vpc = vpc_stack.vpc,
     search_queue = insert_stack.search_queue,
+    watchlist_table = db_stack.watchlist,
+    osint_table = db_stack.osint,
+    users_table = db_stack.users,
     env = cdk.Environment(
         account = os.getenv('CDK_DEFAULT_ACCOUNT'),
         region = Config.IDP_REGION
