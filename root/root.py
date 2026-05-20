@@ -163,6 +163,18 @@ def handler(_event, _context):
             padding: 12px 28px;
             text-decoration: none;
         }}
+
+        .disclaimer {{
+            margin: 16px 0 0;
+            padding: 10px 12px;
+            border: 1px solid #d8e2f0;
+            border-radius: 10px;
+            background: #f8fafc;
+            color: #5c6f84;
+            font-size: 0.78rem;
+            line-height: 1.4;
+            text-align: left;
+        }}
     </style>
 </head>
 <body>
@@ -212,6 +224,9 @@ def handler(_event, _context):
         <h1>Let's Fish!</h1>
         <p>Sign in to continue to the fishing grounds.</p>
         <a href="{login_url}">Sign In</a>
+        <p class="disclaimer">
+            Disclaimer: This service is provided as-is with no warranty or liability for losses, interruptions, or actions taken from its data. By signing in, you consent to receive email messages required for login and operational alerts, including alert digests and account/security notifications. Privacy: We only use your email for login and service alerts; we do not sell personal data. Third-party subscriptions are not provided as part of this service and must be obtained directly by you.
+        </p>
     </main>
     <script>
         function toggleHelp() {{

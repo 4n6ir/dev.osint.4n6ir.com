@@ -191,8 +191,7 @@ class HomeHandlerTests(unittest.TestCase):
             patch.object(home, '_get_env_table', return_value=object()), \
             patch.object(home, '_get_domains_monitor_subscription', return_value={'email': 'user@example.com'}), \
             patch.object(home, '_get_domain_sections', return_value=expected_sections), \
-            patch.object(home, '_get_permutation_count', return_value=7), \
-            patch.object(home, '_get_domain_count', return_value=11):
+            patch.object(home, '_get_permutation_count', return_value=7):
             response = home.handle_request(event, None)
 
         payload = json.loads(response['body'])
@@ -200,7 +199,6 @@ class HomeHandlerTests(unittest.TestCase):
         self.assertEqual(response['headers']['Content-Type'], 'application/json; charset=utf-8')
         self.assertEqual(payload['sections'], expected_sections)
         self.assertEqual(payload['permutations'], 7)
-        self.assertEqual(payload['domains'], 11)
 
     def test_post_get_domain_permutations_returns_states(self):
         event = {
@@ -265,18 +263,6 @@ class HomeHandlerTests(unittest.TestCase):
         self.assertEqual(response['statusCode'], 400)
         self.assertEqual(payload, {'ok': False, 'message': 'Permutation was not found for this domain.'})
 
-    def test_post_get_domain_domains_failure_falls_back(self):
-        event = {
-            'requestContext': {'http': {'method': 'POST'}},
-            'body': json.dumps({'action': 'GetDomainDomains', 'entry': 'example.com'}),
-        }
-
-        with patch.object(home, '_get_domain_domains', side_effect=TypeError('boom')):
-            response = home.handle_request(event, None)
-
-        payload = json.loads(response['body'])
-        self.assertEqual(payload['domains'], [])
-
     def test_post_get_domain_sections_without_subscription_hides_domains_monitor_views(self):
         event = {
             'requestContext': {'http': {'method': 'POST'}},
@@ -295,35 +281,16 @@ class HomeHandlerTests(unittest.TestCase):
                 'newRegistrations': {'daily': ['new.example.com'], 'weekly': [], 'monthly': []},
                 'expiredRegistrations': {'daily': ['old.example.com'], 'weekly': [], 'monthly': []},
             }), \
-            patch.object(home, '_get_permutation_count', return_value=7), \
-            patch.object(home, '_get_domain_count', return_value=11):
+            patch.object(home, '_get_permutation_count', return_value=7):
             response = home.handle_request(event, None)
 
         payload = json.loads(response['body'])
-        self.assertEqual(payload['domains'], 11)
         self.assertEqual(payload['permutations'], 7)
         self.assertTrue(payload['sections'].get('_noDomainsMonitor'))
         self.assertEqual(payload['sections']['suspect']['openSourceIntelligence'], ['osint.example.com'])
         self.assertEqual(payload['sections']['suspect']['domainsMonitorSubscription'], [])
         self.assertEqual(payload['sections']['newRegistrations'], {'daily': [], 'weekly': [], 'monthly': []})
         self.assertEqual(payload['sections']['expiredRegistrations'], {'daily': [], 'weekly': [], 'monthly': []})
-
-    def test_post_get_domain_domains_without_subscription_returns_empty(self):
-        event = {
-            'requestContext': {'http': {'method': 'POST'}},
-            'headers': {'Authorization': 'token'},
-            'body': json.dumps({'action': 'GetDomainDomains', 'entry': 'example.com'}),
-        }
-
-        with patch.object(home, '_fetch_user_identity', return_value={'email': 'user@example.com'}), \
-            patch.object(home, '_get_env_table', return_value=object()), \
-            patch.object(home, '_get_domains_monitor_subscription', return_value={}), \
-            patch.object(home, '_get_domain_domains') as get_domain_domains:
-            response = home.handle_request(event, None)
-
-        payload = json.loads(response['body'])
-        self.assertEqual(payload['domains'], [])
-        get_domain_domains.assert_not_called()
 
     def test_post_put_item_failure_renders_failure_message(self):
         event = {
@@ -786,23 +753,9 @@ class RenderFormTests(unittest.TestCase):
         self.assertIn("if (activeView.name === 'domain' && activeView.domain) {", html)
         self.assertIn('domainDetailsCache.delete(activeView.domain);', html)
         self.assertIn('domainPermutationsCache.delete(activeView.domain);', html)
-        self.assertIn('domainMatchesCache.delete(activeView.domain);', html)
         self.assertIn("if (activeView.name === 'permutations' && activeView.domain) {", html)
         self.assertIn('await showPermutations(activeView.domain);', html)
-        self.assertIn("if (activeView.name === 'domains' && activeView.domain) {", html)
-        self.assertIn('await showDomains(activeView.domain);', html)
         self.assertIn('await goHome();', html)
-
-    def test_render_form_domain_summary_shows_domains_between_domain_and_permutations(self):
-        html = home.render_form('token', {'email': 'user@example.com', 'region': 'us-east-1'}, ['example.com'], {'example'})
-        domain_row = '<p style="margin:0;"><strong>Domain:</strong> '
-        domains_row = '<p style="margin:4px 0 0;"><strong>Domains:</strong> '
-        permutations_row = '<p style="margin:4px 0 0;"><strong>Permutations:</strong> '
-
-        self.assertIn(domains_row, html)
-        self.assertLess(html.index(domain_row), html.index(domains_row))
-        self.assertLess(html.index(domains_row), html.index(permutations_row))
-        self.assertIn('onclick="showDomains(', html)
 
     def test_render_form_hides_domains_and_new_expired_when_no_subscription(self):
         html = home.render_form('token', {'email': 'user@example.com', 'region': 'us-east-1'}, ['example.com'], {'example'})
@@ -816,7 +769,6 @@ class RenderFormTests(unittest.TestCase):
         html = home.render_form('token', {'email': 'user@example.com', 'region': 'us-east-1'}, ['example.com'], {'example'})
         self.assertIn('domainSectionsAbortController = new AbortController();', html)
         self.assertIn('domainPermutationsAbortController = new AbortController();', html)
-        self.assertIn('domainMatchesAbortController = new AbortController();', html)
         self.assertIn('signal: requestController.signal,', html)
         self.assertIn("if (err && err.name === 'AbortError') {", html)
 
@@ -824,7 +776,6 @@ class RenderFormTests(unittest.TestCase):
         html = home.render_form('token', {'email': 'user@example.com', 'region': 'us-east-1'}, ['example.com'], {'example'})
         self.assertIn('if (domainSectionsAbortController !== requestController) {', html)
         self.assertIn('if (domainPermutationsAbortController !== requestController) {', html)
-        self.assertIn('if (domainMatchesAbortController !== requestController) {', html)
 
     def test_render_form_includes_permutation_toggle_controls(self):
         html = home.render_form('token', {'email': 'user@example.com', 'region': 'us-east-1'}, ['example.com'], {'example'})

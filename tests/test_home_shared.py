@@ -77,8 +77,7 @@ class WebUiHandlerTests(unittest.TestCase):
                 patch.object(home_shared, '_get_env_table', return_value=object()), \
                 patch.object(home_shared, '_get_domains_monitor_subscription', return_value={'email': 'user@example.com'}), \
                 patch.object(home_shared, '_get_domain_sections', return_value=expected_sections), \
-            patch.object(home_shared, '_get_permutation_count', return_value=7), \
-                patch.object(home_shared, '_get_domain_count', return_value=11):
+            patch.object(home_shared, '_get_permutation_count', return_value=7):
             response = home_shared._handle_request(event, None)  # noqa: SLF001
 
         payload = json.loads(response['body'])
@@ -86,7 +85,6 @@ class WebUiHandlerTests(unittest.TestCase):
         self.assertEqual(response['headers']['Content-Type'], 'application/json; charset=utf-8')
         self.assertEqual(payload['sections'], expected_sections)
         self.assertEqual(payload['permutations'], 7)
-        self.assertEqual(payload['domains'], 11)
 
     def test_post_get_domain_sections_failure_falls_back(self):
         event = _post_event('GetDomainSections')
@@ -98,7 +96,6 @@ class WebUiHandlerTests(unittest.TestCase):
         payload = json.loads(response['body'])
         self.assertEqual(payload['sections'], {})
         self.assertEqual(payload['permutations'], 0)
-        self.assertEqual(payload['domains'], 0)
 
     def test_post_get_domain_sections_action_is_case_and_whitespace_insensitive(self):
         event = _post_event('   GetDomainSections   ')
@@ -139,15 +136,6 @@ class WebUiHandlerTests(unittest.TestCase):
         payload = json.loads(response['body'])
         self.assertEqual(payload['permutations'], [])
         self.assertEqual(payload['permutationStates'], [])
-
-    def test_post_get_domain_domains_failure_falls_back(self):
-        event = _post_event('GetDomainDomains')
-
-        with patch.object(home_shared, '_get_domain_domains', side_effect=TypeError('boom')):
-            response = home_shared._handle_request(event, None)  # noqa: SLF001
-
-        payload = json.loads(response['body'])
-        self.assertEqual(payload['domains'], [])
 
     def test_post_put_item_success_renders_submission_result(self):
         event = _post_event('PutItem')

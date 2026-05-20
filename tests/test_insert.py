@@ -111,6 +111,11 @@ class InsertLambdaTests(unittest.TestCase):
         self.assertEqual(put_call['TableName'], os.environ['STATE_TABLE'])
         self.assertEqual(put_call['Item']['pk']['S'], 'OSINT#')
         self.assertEqual(put_call['Item']['sk']['S'], 'OSINT#alice@example.com#acme.test#')
+        self.assertIn('ttl', put_call['Item'])
+        ttl_value = int(put_call['Item']['ttl']['N'])
+        now_ts = int(datetime.now(timezone.utc).timestamp())
+        self.assertGreaterEqual(ttl_value, now_ts + (7 * 24 * 60 * 60) - 5)
+        self.assertLessEqual(ttl_value, now_ts + (7 * 24 * 60 * 60) + 5)
 
     def test_enqueues_with_inactive_subscription_when_due(self):
         yesterday = (datetime.now(timezone.utc) - timedelta(days=1)).strftime('%Y-%m-%d')

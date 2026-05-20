@@ -104,6 +104,7 @@ class SearchLambdaTests(unittest.TestCase):
         self.assertEqual(removed, 1)
         self.assertEqual(len(fake_table.writer.put_items), 1)
         self.assertEqual(fake_table.writer.put_items[0]['result'], 'new.com')
+        self.assertIn('ttl', fake_table.writer.put_items[0])
         self.assertEqual(len(fake_table.writer.delete_keys), 1)
         self.assertEqual(
             fake_table.writer.delete_keys[0]['sk'],

@@ -104,33 +104,6 @@ def _resolve_table_identifiers(*env_keys):
     return identifiers
 
 
-def _resolve_exact_table_identifier(env_key, default_name=''):
-    raw_value = os.getenv(env_key, '').strip()
-    if raw_value:
-        return [raw_value]
-
-    if default_name:
-        return [default_name]
-
-    return []
-
-
-def _resolve_query_table_targets(env_key, default_name=''):
-    targets = []
-    identifiers = _resolve_exact_table_identifier(env_key, default_name)
-
-    for identifier in identifiers:
-        raw_identifier = (identifier or '').strip()
-        if raw_identifier and raw_identifier not in targets:
-            targets.append(raw_identifier)
-
-        parsed_name = _table_name_from_env(raw_identifier)
-        if parsed_name and parsed_name not in targets:
-            targets.append(parsed_name)
-
-    return targets
-
-
 def _resolve_home_api_endpoint(api_endpoint):
     normalized = (api_endpoint or '').strip()
     if not normalized:
@@ -1506,28 +1479,6 @@ def _get_permutation_count(domain, email=''):
     return len(_get_domain_permutations(normalized_domain, email=email))
 
 
-def _get_domain_domains(domain):
-    normalized_domain = _normalize_domain(domain)
-    is_valid, _ = _validate_domain(normalized_domain)
-    if not is_valid:
-        return []
-
-    sld, _ = _split_domain(normalized_domain)
-    table_targets = _resolve_query_table_targets('DOMAINS_TABLE', 'domains')
-    collected_domains = []
-
-    for table_identifier in table_targets:
-        collected_domains.extend(_query_paginated_domains(table_identifier, sld))
-        if collected_domains:
-            break
-
-    return sorted(set(collected_domains))
-
-
-def _get_domain_count(domain, email=''):
-    return len(_query_osint_domains(email, domain))
-
-
 def _domain_has_priority_entries(sections):
     if not isinstance(sections, dict):
         return False
@@ -1875,6 +1826,7 @@ def _render_form(authorization_header, identity, domains=None, matched_slds=None
             padding: 12px 14px;
             cursor: pointer;
             font-weight: 600;
+            color: #10233c;
             list-style: none;
             display: flex;
             align-items: center;
@@ -1902,8 +1854,8 @@ def _render_form(authorization_header, identity, domains=None, matched_slds=None
 
         .section-toggle[open] summary::before {{
             content: '-';
-            background: #dcfce7;
-            color: #166534;
+            background: #dbeafe;
+            color: #1d4ed8;
         }}
 
         .section-toggle[open] summary {{
@@ -1926,21 +1878,21 @@ def _render_form(authorization_header, identity, domains=None, matched_slds=None
         }}
 
         .section-header-alert {{
-            color: #b42318;
+            color: #ff0000;
         }}
 
         .section-header-warning {{
-            color: #b54708;
+            color: #ff8c00;
         }}
 
         .exact-sld-text {{
             font-weight: 700;
-            color: #b42318;
+            color: #ff0000;
         }}
 
         .attention-text {{
             font-weight: 600;
-            color: #b54708;
+            color: #ff8c00;
         }}
 
         .permutation-list {{
@@ -2197,10 +2149,8 @@ def _render_form(authorization_header, identity, domains=None, matched_slds=None
         var refreshInFlight = false;
         var domainSectionsAbortController = null;
         var domainPermutationsAbortController = null;
-        var domainMatchesAbortController = null;
         var domainDetailsCache = new Map();
         var domainPermutationsCache = new Map();
-        var domainMatchesCache = new Map();
 
         function containsSldMatch(item, matchSld) {{
             const normalizedItem = String(item || '').trim().toLowerCase();
@@ -2344,7 +2294,6 @@ def _render_form(authorization_header, identity, domains=None, matched_slds=None
                 if (activeView.name === 'domain' && activeView.domain) {{
                     domainDetailsCache.delete(activeView.domain);
                     domainPermutationsCache.delete(activeView.domain);
-                    domainMatchesCache.delete(activeView.domain);
                     await showDomain(activeView.domain);
                     return;
                 }}
@@ -2352,12 +2301,6 @@ def _render_form(authorization_header, identity, domains=None, matched_slds=None
                 if (activeView.name === 'permutations' && activeView.domain) {{
                     domainPermutationsCache.delete(activeView.domain);
                     await showPermutations(activeView.domain);
-                    return;
-                }}
-
-                if (activeView.name === 'domains' && activeView.domain) {{
-                    domainMatchesCache.delete(activeView.domain);
-                    await showDomains(activeView.domain);
                     return;
                 }}
 
@@ -2522,39 +2465,6 @@ def _render_form(authorization_header, identity, domains=None, matched_slds=None
                 allButtons.forEach((button) => {{
                     button.disabled = false;
                 }});
-            }}
-        }}
-
-        async function fetchDomainMatches(domain) {{
-            if (domainMatchesAbortController) {{
-                domainMatchesAbortController.abort();
-            }}
-            domainMatchesAbortController = new AbortController();
-            const requestController = domainMatchesAbortController;
-
-            const authHeader = {auth_header_json} || '';
-            try {{
-                const response = await fetch({api_endpoint_json}, {{
-                    method: 'POST',
-                    credentials: 'include',
-                    cache: 'no-store',
-                    signal: requestController.signal,
-                    headers: {{
-                        'Content-Type': 'application/json',
-                        ...(authHeader ? {{ 'Authorization': authHeader }} : {{}})
-                    }},
-                    body: JSON.stringify({{ action: 'GetDomainDomains', entry: domain }})
-                }});
-                if (domainMatchesAbortController !== requestController) {{
-                    return [];
-                }}
-                const payload = await response.json();
-                return Array.isArray(payload.domains) ? payload.domains : [];
-            }} catch (err) {{
-                if (err && err.name === 'AbortError') {{
-                    return [];
-                }}
-                throw err;
             }}
         }}
 
@@ -2832,9 +2742,6 @@ def _render_form(authorization_header, identity, domains=None, matched_slds=None
             const safePermutations = Number.isFinite(domainDetails?.permutations)
                 ? domainDetails.permutations
                 : 0;
-            const safeDomains = Number.isFinite(domainDetails?.domains)
-                ? domainDetails.domains
-                : 0;
             const permutationTerms = Array.isArray(domainDetails?.permutationTerms)
                 ? domainDetails.permutationTerms
                 : [];
@@ -2842,7 +2749,6 @@ def _render_form(authorization_header, identity, domains=None, matched_slds=None
             domainDetailsCache.set(domain, {{
                 sections: safeSections,
                 permutations: safePermutations,
-                domains: safeDomains,
                 permutationTerms,
             }});
 
@@ -2855,9 +2761,6 @@ def _render_form(authorization_header, identity, domains=None, matched_slds=None
                 '<img src="https://cdn.lukach.io/lunker.png" alt="OSINT Logo">' +
                 '<div class="view-header">' +
                 '<p style="margin:0;"><strong>Domain:</strong> ' + safeDomain + '</p>' +
-                ((hasDomainsMonitor || hasMonitorRows)
-                    ? '<p style="margin:4px 0 0;"><strong>Domains:</strong> <a class="inline-link" href="#" onclick="showDomains(' + domainLiteral + '); return false;">' + String(safeDomains) + '</a></p>'
-                    : '') +
                 '<p style="margin:4px 0 0;"><strong>Permutations:</strong> <a class="inline-link" href="#" onclick="showPermutations(' + domainLiteral + '); return false;">' + String(safePermutations) + '</a></p>' +
                 '</div>' +
                 '<div class="view-nav">' +
@@ -2881,31 +2784,6 @@ def _render_form(authorization_header, identity, domains=None, matched_slds=None
                     : '') +
                 '</div>';
         }}
-
-            function renderDomainsView(domain, domains, permutationTerms = []) {{
-                const safeDomain = escapeHtml(domain);
-                const domainLiteral = JSON.stringify(String(domain || '')).replace(/"/g, '&quot;');
-                const selectedSld = extractSld(domain);
-
-                document.querySelector('main').innerHTML =
-                '<div class="card-actions">' +
-                '<button class="help-button" type="button" title="OSINT Help" onclick="toggleHelp()">?</button>' +
-                '<button class="refresh-button" type="button" title="Refresh Data" onclick="refreshCurrentView(event)">↺</button>' +
-                '<button class="logoff-button" type="button" title="Cognito Log Off" onclick="logOff()">X</button>' +
-                '</div>' +
-                '<img src="https://cdn.lukach.io/lunker.png" alt="OSINT Logo">' +
-                '<div class="view-header">' +
-                '<p><strong>Domain:</strong> ' + safeDomain + '</p>' +
-                '<p><strong>Domains:</strong> ' + String(Array.isArray(domains) ? domains.length : 0) + '</p>' +
-                '</div>' +
-                '<div class="view-nav">' +
-                '<a class="btn-primary" href="#" onclick="showDomain(' + domainLiteral + '); return false;">Back</a>' +
-                '</div>' +
-                '<div class="domain-sections">' +
-                '<h3>Domains</h3>' +
-                renderNumberedList(domains || [], true, selectedSld, permutationTerms) +
-                '</div>';
-            }}
 
         function renderPermutationsView(domain, permutations) {{
             const safeDomain = escapeHtml(domain);
@@ -3026,21 +2904,6 @@ def _render_form(authorization_header, identity, domains=None, matched_slds=None
                     .map(term => ({{ permutation: term, enabled: 'ON', count: 0 }}));
 
             renderPermutationsView(domain, renderItems);
-        }}
-
-        async function showDomains(domain) {{
-            activeView = {{
-                name: 'domains',
-                domain,
-            }};
-            let domains = domainMatchesCache.get(domain);
-            if (!domains) {{
-                domains = await fetchDomainMatches(domain);
-                domainMatchesCache.set(domain, domains);
-            }}
-
-            const permutationTerms = await getDomainPermutationTerms(domain);
-            renderDomainsView(domain, domains, permutationTerms);
         }}
 
         function renderSettingsView(message = '', success = null, account = null) {{
@@ -3550,7 +3413,6 @@ def _normalize_action(action):
         'getdomainsections': 'GetDomainSections',
         'getdomainpermutations': 'GetDomainPermutations',
         'toggledomainpermutation': 'ToggleDomainPermutation',
-        'getdomaindomains': 'GetDomainDomains',
         'verifydomainsmonitortoken': 'VerifyDomainsMonitorToken',
     }
     return mapping.get(normalized, 'PutItem')
@@ -3615,7 +3477,6 @@ def _handle_request(event, _context):
                 has_domains_monitor = bool(_get_domains_monitor_subscription(subscription_table, email))
                 sections = _get_domain_sections(entry, email)
                 permutations = _get_permutation_count(entry, email)
-                domains = _get_domain_count(entry, email)
 
                 if not isinstance(sections, dict):
                     sections = {}
@@ -3637,12 +3498,10 @@ def _handle_request(event, _context):
             except (BotoCoreError, ClientError, KeyError, TypeError, ValueError):
                 sections = {}
                 permutations = 0
-                domains = 0
 
             return _json_response({
                 'sections': sections,
                 'permutations': permutations,
-                'domains': domains,
             })
 
         if action == 'GetDomainPermutations':
@@ -3674,17 +3533,6 @@ def _handle_request(event, _context):
             )
             status_code = 200 if success else 400
             return _json_response({'ok': success, 'message': message}, status_code=status_code)
-
-        if action == 'GetDomainDomains':
-            identity = _fetch_user_identity(authorization_header)
-            email = identity.get('email', 'unknown')
-            try:
-                subscription_table = _get_env_table('SUBSCRIPTION_TABLE', 'subscription')
-                has_domains_monitor = bool(_get_domains_monitor_subscription(subscription_table, email))
-                domains = _get_domain_domains(entry) if has_domains_monitor else []
-            except (BotoCoreError, ClientError, KeyError, TypeError, ValueError):
-                domains = []
-            return _json_response({'domains': domains})
 
         if action == 'VerifyDomainsMonitorToken':
             account, error = _verify_domains_monitor_account(payload.get('apiToken', ''))

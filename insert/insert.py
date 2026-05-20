@@ -10,6 +10,11 @@ sqs = boto3.client('sqs')
 STATE_TABLE = os.environ['STATE_TABLE']
 SUBSCRIPTION_TABLE = os.environ['SUBSCRIPTION_TABLE']
 SEARCH_SQS_URL = os.environ['SEARCH_SQS_URL']
+TTL_SECONDS = 7 * 24 * 60 * 60
+
+
+def _ttl_epoch_7_days():
+    return int(datetime.now(timezone.utc).timestamp()) + TTL_SECONDS
 
 
 def _subscription_exists(subscription_item):
@@ -84,7 +89,8 @@ def handler(event, context):
                 Item={
                     'pk': {'S': pk},
                     'sk': {'S': sk},
-                    'lastday': {'S': current_date}
+                    'lastday': {'S': current_date},
+                    'ttl': {'N': str(_ttl_epoch_7_days())},
                 }
             )
 

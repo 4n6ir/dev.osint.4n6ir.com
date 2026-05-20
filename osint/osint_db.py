@@ -19,14 +19,12 @@ class OsintDb(Stack):
             'dailyremove',
             'dailyupdate',
             'digest',
-            'domains',
             'malware',
             'monthlyremove',
             'monthlyupdate',
             'osint',
             'subscription',
             'state',
-            'tld',
             'weeklyremove',
             'weeklyupdate',
         ]:
@@ -57,6 +55,26 @@ class OsintDb(Stack):
             if namespace == 'osint':
                 osint_table = table
 
+        _dynamodb.TableV2(
+            self,
+            'tld',
+            table_name='tld',
+            partition_key={
+                'name': 'pk',
+                'type': _dynamodb.AttributeType.STRING,
+            },
+            sort_key={
+                'name': 'sk',
+                'type': _dynamodb.AttributeType.STRING,
+            },
+            billing=_dynamodb.Billing.on_demand(),
+            removal_policy=RemovalPolicy.DESTROY,
+            point_in_time_recovery_specification=_dynamodb.PointInTimeRecoverySpecification(
+                point_in_time_recovery_enabled=True,
+            ),
+            deletion_protection=False,
+        )
+
         watchlist_table = _dynamodb.TableV2(
             self,
             'watchlist',
@@ -75,7 +93,6 @@ class OsintDb(Stack):
                 point_in_time_recovery_enabled=True,
             ),
             deletion_protection=False,
-            time_to_live_attribute='ttl',
             dynamo_stream=_dynamodb.StreamViewType.NEW_IMAGE,
         )
 
@@ -98,7 +115,6 @@ class OsintDb(Stack):
                 point_in_time_recovery_enabled=True,
             ),
             deletion_protection=False,
-            time_to_live_attribute='ttl',
         )
 
         users_table.add_global_secondary_index(

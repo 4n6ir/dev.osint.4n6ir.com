@@ -71,7 +71,6 @@ def test_back_then_refresh_stays_on_home_view(monkeypatch):
                             {
                                 'sections': _empty_sections_payload(),
                                 'permutations': 2,
-                                'domains': 2,
                             }
                         ),
                     )
@@ -82,14 +81,6 @@ def test_back_then_refresh_stays_on_home_view(monkeypatch):
                         status=200,
                         headers={'Content-Type': 'application/json'},
                         body=json.dumps({'permutations': ['example1.com', 'example2.com']}),
-                    )
-                    return
-
-                if action == 'GetDomainDomains':
-                    route.fulfill(
-                        status=200,
-                        headers={'Content-Type': 'application/json'},
-                        body=json.dumps({'domains': ['example.alpha.com', 'example.beta.com']}),
                     )
                     return
 

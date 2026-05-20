@@ -24,6 +24,7 @@ _DYNAMODB_CONFIG = Config(
 DYNAMODB = boto3.resource('dynamodb', config=_DYNAMODB_CONFIG)
 DYNAMODB_CLIENT = boto3.client('dynamodb', config=_DYNAMODB_CONFIG)
 TABLE_CACHE = {}
+TTL_SECONDS = 7 * 24 * 60 * 60
 
 WATCHLIST_TABLE = os.environ.get('WATCHLIST_TABLE', 'watchlist')
 OSINT_TABLE = os.environ.get('OSINT_TABLE', 'osint')
@@ -37,6 +38,10 @@ def _get_table(name):
         table = DYNAMODB.Table(name)
         TABLE_CACHE[name] = table
     return table
+
+
+def _ttl_epoch_7_days():
+    return int(time.time()) + TTL_SECONDS
 
 
 def _get_watchlist_item(email, domain):
@@ -332,6 +337,7 @@ def _sync_osint_table(email, domain, sqlite_results, stored_items):
                         'domain': domain,
                         'result': f'{result_sld}.{result_tld}',
                         'source': source_url,
+                        'ttl': _ttl_epoch_7_days(),
                     }
                 )
                 added += 1
