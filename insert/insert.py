@@ -57,7 +57,8 @@ def handler(event, context):
             message = {
                 'domain': domain,
                 'email': email,
-                'subscription': 'YES' if has_subscription else 'NO'
+                'subscription': 'YES' if has_subscription else 'NO',
+                'osintsearch': 'YES',
             }
 
             try:

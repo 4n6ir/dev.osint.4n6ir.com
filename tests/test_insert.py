@@ -42,7 +42,7 @@ class FakeSqsClient:
         return {'MessageId': 'msg-1'}
 
 
-def _insert_event(email='user@example.com', domain='example.com'):
+def _insert_event(email='user@example.com', domain='example.com', osintsearch='NO'):
     return {
         'Records': [
             {
@@ -51,6 +51,7 @@ def _insert_event(email='user@example.com', domain='example.com'):
                     'NewImage': {
                         'email': {'S': email},
                         'domain': {'S': domain},
+                        'osintsearch': {'S': osintsearch},
                     }
                 },
             }
@@ -100,6 +101,7 @@ class InsertLambdaTests(unittest.TestCase):
         self.assertEqual(body['domain'], 'acme.test')
         self.assertEqual(body['email'], 'alice@example.com')
         self.assertEqual(body['subscription'], 'YES')
+        self.assertEqual(body['osintsearch'], 'YES')
 
         self.assertEqual(len(fake_dynamodb.get_item_calls), 2)
         self.assertEqual(fake_dynamodb.get_item_calls[1]['TableName'], os.environ['SUBSCRIPTION_TABLE'])
@@ -126,6 +128,7 @@ class InsertLambdaTests(unittest.TestCase):
         self.assertEqual(len(fake_sqs.send_message_calls), 1)
         body = json.loads(fake_sqs.send_message_calls[0]['MessageBody'])
         self.assertEqual(body['subscription'], 'NO')
+        self.assertEqual(body['osintsearch'], 'YES')
         self.assertEqual(len(fake_dynamodb.put_item_calls), 1)
 
 
