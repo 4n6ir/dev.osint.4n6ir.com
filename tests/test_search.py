@@ -113,7 +113,7 @@ class SearchLambdaTests(unittest.TestCase):
             self.assertTrue(os.path.exists(local_path))
             self.assertTrue(os.path.exists(meta_path))
 
-    def test_threshold_exceeded_turns_permutation_off_and_reruns(self):
+    def test_threshold_exceeded_turns_permutation_off_and_updates_once(self):
         watchlist_item = {
             'sld': 'alpha',
             'permutations': [
@@ -122,29 +122,27 @@ class SearchLambdaTests(unittest.TestCase):
         }
 
         first_counts = {'alpha': 1, 'bad': 5}
-        second_counts = {'alpha': 1}
         final_rows = {
             'alpha': [('alpha', 'com', 'https://source/alpha')],
         }
 
         with patch.object(self.search_lambda, '_get_watchlist_item', return_value=watchlist_item), \
                 patch.object(self.search_lambda, '_get_user_threshold', return_value=1), \
-                patch.object(self.search_lambda, '_sqlite_count_terms', side_effect=[first_counts, second_counts]) as sqlite_count_terms, \
+                patch.object(self.search_lambda, '_sqlite_count_terms', return_value=first_counts) as sqlite_count_terms, \
                 patch.object(self.search_lambda, '_sqlite_fetch_rows', return_value=final_rows) as sqlite_fetch_rows, \
                 patch.object(self.search_lambda, '_update_watchlist_permutations') as update_watchlist, \
                 patch.object(self.search_lambda, '_list_table_domains', return_value={}), \
                 patch.object(self.search_lambda, '_sync_table', return_value=(1, 0)) as sync_osint:
             self.search_lambda._process_message('alpha.com', 'user@example.com', 'NO', 'YES')
 
-        self.assertEqual(sqlite_count_terms.call_count, 2)
+        self.assertEqual(sqlite_count_terms.call_count, 1)
         self.assertEqual(sqlite_count_terms.call_args_list[0].args[2], {'bad'})
-        self.assertEqual(sqlite_count_terms.call_args_list[1].args[2], set())
         sqlite_fetch_rows.assert_called_once_with('osint.sqlite3', 'alpha', set())
-        self.assertEqual(update_watchlist.call_count, 2)
+        self.assertEqual(update_watchlist.call_count, 1)
 
-        first_update_permutations = update_watchlist.call_args_list[0].args[2]
-        self.assertEqual(first_update_permutations[0]['permutation'], 'bad')
-        self.assertEqual(first_update_permutations[0]['enabled'], 'OFF')
+        updated_permutations = update_watchlist.call_args_list[0].args[2]
+        self.assertEqual(updated_permutations[0]['permutation'], 'bad')
+        self.assertEqual(updated_permutations[0]['enabled'], 'OFF')
 
         self.assertEqual(sync_osint.call_count, 1)
 

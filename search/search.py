@@ -544,25 +544,26 @@ def _collect_sqlite_results(s3_key, sld, permutations):
     return sqlite_results
 
 
-def _apply_threshold_and_fetch(s3_key, sld, permutations, threshold, email, domain, persist_on_disable):
+def _apply_threshold_and_fetch(s3_key, sld, permutations, threshold, email, domain, aggregate_counts):
     """
-    Count terms in one SQLite file, apply threshold logic, fetch rows.
+        Count terms in one SQLite file, apply threshold logic, fetch rows.
 
-    - Updates permutations[*]['count'] with counts from this file.
-    - Disables any permutation whose count exceeds threshold (in-place).
-    - If persist_on_disable is True, writes the permutation state to watchlist
-      immediately when any permutation is disabled (to survive restarts).
-    - Returns {fqdn: (sld, tld, url)} for the file.
+        - Adds per-file counts into aggregate_counts (running sum across files).
+        - Updates permutations[*]['count'] from aggregate_counts.
+        - Disables any enabled permutation whose cumulative count exceeds threshold.
+        - Returns {fqdn: (sld, tld, url)} for the file.
     """
     enabled_terms = {
         p['permutation'] for p in permutations
         if p['enabled'] == 'ON' and p['permutation']
     }
-    counts = _sqlite_count_terms(s3_key, sld, enabled_terms)
+    file_counts = _sqlite_count_terms(s3_key, sld, enabled_terms)
+    for term, count in file_counts.items():
+        aggregate_counts[term] = int(aggregate_counts.get(term, 0)) + int(count)
+
     for p in permutations:
         term = p['permutation']
-        if term in counts:
-            p['count'] = counts[term]
+        p['count'] = int(aggregate_counts.get(term, 0))
 
     if threshold > 0:
         threshold_exceeded = any(
@@ -578,18 +579,10 @@ def _apply_threshold_and_fetch(s3_key, sld, permutations, threshold, email, doma
                 if p['count'] > threshold and p['enabled'] == 'ON':
                     p['enabled'] = 'OFF'
 
-            if persist_on_disable:
-                _update_watchlist_permutations(email, domain, permutations)
-
-            # Re-count with reduced enabled set.
             enabled_terms = {
                 p['permutation'] for p in permutations
                 if p['enabled'] == 'ON' and p['permutation']
             }
-            counts = _sqlite_count_terms(s3_key, sld, enabled_terms)
-            for p in permutations:
-                term = p['permutation']
-                p['count'] = counts.get(term, 0)
 
     rows_by_term = _sqlite_fetch_rows(s3_key, sld, enabled_terms)
     sqlite_results = {}
@@ -615,7 +608,8 @@ def _process_message(domain, email, subscription, osintsearch):
     osintsearch=YES  subscription=NO  → original single-file path (osint.sqlite3).
                                         Threshold applied, watchlist counts updated.
     osintsearch=YES  subscription=YES → all 8 SQLite files searched in order.
-                                        Threshold + auto-disable logic applied per file;
+                                        Threshold + auto-disable logic applied using
+                                        cumulative counts across files;
                                         permutation state (enabled/disabled) carries
                                         forward across files.  Watchlist counts written
                                         only after the final file (monthlyupdate.sqlite3).
@@ -652,7 +646,7 @@ def _process_message(domain, email, subscription, osintsearch):
             {
                 'permutation': str(p.get('permutation', '')).strip().lower(),
                 'enabled': str(p.get('enabled', 'ON')).strip().upper(),
-                'count': int(p.get('count', 0) or 0),
+                'count': 0,
             }
             for p in raw_permutations if isinstance(p, dict)
         ]
@@ -666,9 +660,11 @@ def _process_message(domain, email, subscription, osintsearch):
         threshold = _get_user_threshold(email)
         LOGGER.info('threshold_loaded email=%s domain=%s threshold=%d', email, domain, threshold)
 
+        aggregate_counts = {}
+
         sqlite_results = _apply_threshold_and_fetch(
             TARGET_SQLITE_KEY, sld, permutations, threshold, email, domain,
-            persist_on_disable=True,
+            aggregate_counts,
         )
 
         # Always persist final state + counts.
@@ -704,7 +700,7 @@ def _process_message(domain, email, subscription, osintsearch):
             {
                 'permutation': str(p.get('permutation', '')).strip().lower(),
                 'enabled': str(p.get('enabled', 'ON')).strip().upper(),
-                'count': int(p.get('count', 0) or 0),
+                'count': 0,
             }
             for p in raw_permutations if isinstance(p, dict)
         ]
@@ -725,6 +721,8 @@ def _process_message(domain, email, subscription, osintsearch):
             threshold = _get_user_threshold(email)
             LOGGER.info('threshold_loaded email=%s domain=%s threshold=%d', email, domain, threshold)
 
+            aggregate_counts = {}
+
             for s3_key in SQLITE_FILES_ORDERED:
                 is_final = (s3_key == SQLITE_FINAL_KEY)
                 LOGGER.info(
@@ -732,9 +730,13 @@ def _process_message(domain, email, subscription, osintsearch):
                     email, domain, s3_key, is_final,
                 )
                 file_results = _apply_threshold_and_fetch(
-                    s3_key, sld, permutations, threshold, email, domain,
-                    # Persist disables mid-stream so state survives a restart.
-                    persist_on_disable=not is_final,
+                    s3_key,
+                    sld,
+                    permutations,
+                    threshold,
+                    email,
+                    domain,
+                    aggregate_counts,
                 )
 
                 target_table = SQLITE_TARGET_TABLE_BY_KEY.get(s3_key, OSINT_TABLE)
