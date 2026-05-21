@@ -1,7 +1,11 @@
 # pyright: reportPrivateUsage=none
 
 import importlib
+import json
 import os
+import shutil
+import sqlite3
+import tempfile
 import unittest
 from unittest.mock import patch
 
@@ -40,11 +44,67 @@ class _FakeTable:
         return self.writer
 
 
+class _FakeS3Client:
+    def __init__(self, source_path):
+        self.source_path = source_path
+        self.download_calls = 0
+        self.head_calls = 0
+
+    def head_object(self, Bucket, Key):
+        del Bucket
+        del Key
+        self.head_calls += 1
+        return {
+            'ETag': 'etag-1',
+            'ContentLength': os.path.getsize(self.source_path),
+        }
+
+    def download_file(self, Bucket, Key, Filename):
+        del Bucket
+        del Key
+        self.download_calls += 1
+        shutil.copyfile(self.source_path, Filename)
+
+
 class SearchLambdaTests(unittest.TestCase):
     def setUp(self):
         self.search_lambda = importlib.import_module('search.search')
         self.search_lambda = importlib.reload(self.search_lambda)
         self.search_lambda.TABLE_CACHE.clear()
+
+    def test_sqlite_connect_downloads_and_reuses_local_copy(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            source_path = os.path.join(temp_dir, 'source.sqlite3')
+            local_path = os.path.join(temp_dir, 'local.sqlite3')
+            meta_path = os.path.join(temp_dir, 'local.sqlite3.meta.json')
+
+            conn = sqlite3.connect(source_path)
+            conn.execute('CREATE TABLE example (id INTEGER PRIMARY KEY, value TEXT NOT NULL)')
+            conn.execute("INSERT INTO example(value) VALUES ('alpha')")
+            conn.commit()
+            conn.close()
+
+            fake_s3_client = _FakeS3Client(source_path)
+
+            with patch.object(self.search_lambda, 'S3_CLIENT', fake_s3_client), \
+                    patch.object(self.search_lambda, 'SQLITE_BUCKET_NAME', 'sqlite-bucket'), \
+                    patch.object(self.search_lambda, 'TARGET_SQLITE_KEY', 'osint.sqlite3'), \
+                    patch.object(self.search_lambda, 'SQLITE_PATH', local_path), \
+                    patch.object(self.search_lambda, 'SQLITE_META_PATH', meta_path):
+                first_conn = self.search_lambda._sqlite_connect()
+                first_rows = first_conn.execute('SELECT value FROM example').fetchall()
+                first_conn.close()
+
+                second_conn = self.search_lambda._sqlite_connect()
+                second_rows = second_conn.execute('SELECT value FROM example').fetchall()
+                second_conn.close()
+
+            self.assertEqual([row['value'] for row in first_rows], ['alpha'])
+            self.assertEqual([row['value'] for row in second_rows], ['alpha'])
+            self.assertEqual(fake_s3_client.download_calls, 1)
+            self.assertEqual(fake_s3_client.head_calls, 2)
+            self.assertTrue(os.path.exists(local_path))
+            self.assertTrue(os.path.exists(meta_path))
 
     def test_threshold_exceeded_turns_permutation_off_and_reruns(self):
         watchlist_item = {
@@ -110,6 +170,31 @@ class SearchLambdaTests(unittest.TestCase):
             fake_table.writer.delete_keys[0]['sk'],
             'OSINT#user@example.com#alpha.com#old.com#',
         )
+
+    def test_handler_cleans_up_local_sqlite_copy(self):
+        event = {
+            'Records': [
+                {
+                    'messageId': 'msg-1',
+                    'body': json.dumps(
+                        {
+                            'domain': 'alpha.com',
+                            'email': 'user@example.com',
+                            'subscription': 'NO',
+                            'osintsearch': 'YES',
+                        }
+                    ),
+                }
+            ]
+        }
+
+        with patch.object(self.search_lambda, '_process_message') as process_message, \
+                patch.object(self.search_lambda, '_sqlite_cleanup_local_copy') as cleanup_local_copy:
+            response = self.search_lambda.handler(event, None)
+
+        process_message.assert_called_once_with('alpha.com', 'user@example.com', 'NO', 'YES')
+        cleanup_local_copy.assert_called_once()
+        self.assertEqual(response, {'batchItemFailures': []})
 
 
 if __name__ == '__main__':

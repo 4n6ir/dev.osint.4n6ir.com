@@ -23,13 +23,17 @@ _DYNAMODB_CONFIG = Config(
 
 DYNAMODB = boto3.resource('dynamodb', config=_DYNAMODB_CONFIG)
 DYNAMODB_CLIENT = boto3.client('dynamodb', config=_DYNAMODB_CONFIG)
+S3_CLIENT = boto3.client('s3')
 TABLE_CACHE = {}
 TTL_SECONDS = 7 * 24 * 60 * 60
 
 WATCHLIST_TABLE = os.environ.get('WATCHLIST_TABLE', 'watchlist')
 OSINT_TABLE = os.environ.get('OSINT_TABLE', 'osint')
 USERS_TABLE = os.environ.get('USERS_TABLE', 'users')
-SQLITE_PATH = '/mnt/s3files/osint.sqlite3'
+SQLITE_BUCKET_NAME = os.environ.get('S3_SQLITE_BUCKET_NAME', '')
+TARGET_SQLITE_KEY = os.environ.get('TARGET_SQLITE_KEY', 'osint.sqlite3')
+SQLITE_PATH = '/tmp/osint.sqlite3'
+SQLITE_META_PATH = '/tmp/osint.sqlite3.meta.json'
 
 
 def _get_table(name):
@@ -98,16 +102,95 @@ def _update_watchlist_permutations(email, domain, permutations):
         LOGGER.exception('update_watchlist_permutations failed for email=%s domain=%s error=%s', email, domain, exc)
 
 
-def _sqlite_connect():
-    if not os.path.exists(SQLITE_PATH):
-        raise FileNotFoundError(f'SQLite not found at {SQLITE_PATH}')
+def _sqlite_local_metadata():
+    if not os.path.exists(SQLITE_META_PATH):
+        return None
 
-    conn = sqlite3.connect(f'file:{SQLITE_PATH}?mode=ro', uri=True)
+    try:
+        with open(SQLITE_META_PATH, 'r', encoding='utf-8') as handle:
+            return json.load(handle)
+    except (OSError, ValueError):
+        return None
+
+
+def _sqlite_store_local_metadata(etag, size):
+    with open(SQLITE_META_PATH, 'w', encoding='utf-8') as handle:
+        json.dump({'etag': etag, 'size': size}, handle)
+
+
+def _sqlite_download_local_copy():
+    if not SQLITE_BUCKET_NAME:
+        raise FileNotFoundError('S3_SQLITE_BUCKET_NAME is not configured')
+
+    metadata = S3_CLIENT.head_object(Bucket=SQLITE_BUCKET_NAME, Key=TARGET_SQLITE_KEY)
+    etag = metadata.get('ETag', '')
+    size = int(metadata.get('ContentLength', 0) or 0)
+    local_metadata = _sqlite_local_metadata()
+
+    if (
+        os.path.exists(SQLITE_PATH)
+        and local_metadata is not None
+        and local_metadata.get('etag') == etag
+        and int(local_metadata.get('size', -1)) == size
+    ):
+        return SQLITE_PATH
+
+    temp_path = SQLITE_PATH + '.download'
+    try:
+        if os.path.exists(temp_path):
+            os.remove(temp_path)
+
+        LOGGER.info(
+            'sqlite_download_start bucket=%s key=%s local_path=%s size=%d',
+            SQLITE_BUCKET_NAME,
+            TARGET_SQLITE_KEY,
+            SQLITE_PATH,
+            size,
+        )
+        S3_CLIENT.download_file(SQLITE_BUCKET_NAME, TARGET_SQLITE_KEY, temp_path)
+
+        downloaded_size = os.path.getsize(temp_path)
+        if downloaded_size <= 0:
+            raise FileNotFoundError(
+                f'Downloaded SQLite file is empty for s3://{SQLITE_BUCKET_NAME}/{TARGET_SQLITE_KEY}'
+            )
+
+        os.replace(temp_path, SQLITE_PATH)
+        _sqlite_store_local_metadata(etag, downloaded_size)
+        LOGGER.info(
+            'sqlite_download_done bucket=%s key=%s local_path=%s size=%d',
+            SQLITE_BUCKET_NAME,
+            TARGET_SQLITE_KEY,
+            SQLITE_PATH,
+            downloaded_size,
+        )
+        return SQLITE_PATH
+    finally:
+        if os.path.exists(temp_path):
+            os.remove(temp_path)
+
+
+def _sqlite_connect():
+    sqlite_path = _sqlite_download_local_copy()
+
+    if not os.path.exists(sqlite_path):
+        raise FileNotFoundError(f'SQLite not found at {sqlite_path}')
+
+    conn = sqlite3.connect(f'file:{sqlite_path}?mode=ro', uri=True)
     conn.row_factory = sqlite3.Row
     conn.execute('PRAGMA query_only = ON')
     conn.execute('PRAGMA temp_store = MEMORY')
     conn.execute('PRAGMA cache_size = -200000')
     return conn
+
+
+def _sqlite_cleanup_local_copy():
+    for path in (SQLITE_PATH, SQLITE_META_PATH):
+        try:
+            if os.path.exists(path):
+                os.remove(path)
+        except OSError as exc:
+            LOGGER.warning('sqlite_cleanup_failed path=%s error=%s', path, exc)
 
 
 def _sqlite_has_fts(conn):
@@ -502,24 +585,27 @@ def handler(event, context):
 
     failures = []
 
-    for record in event.get('Records', []):
-        message_id = record.get('messageId', '')
-        try:
-            body = json.loads(record.get('body', '{}'))
-            domain = str(body.get('domain', '')).strip().lower()
-            email = str(body.get('email', '')).strip().lower()
-            subscription = str(body.get('subscription', '')).strip()
-            osintsearch = str(body.get('osintsearch', '')).strip()
+    try:
+        for record in event.get('Records', []):
+            message_id = record.get('messageId', '')
+            try:
+                body = json.loads(record.get('body', '{}'))
+                domain = str(body.get('domain', '')).strip().lower()
+                email = str(body.get('email', '')).strip().lower()
+                subscription = str(body.get('subscription', '')).strip()
+                osintsearch = str(body.get('osintsearch', '')).strip()
 
-            if not domain or not email:
-                LOGGER.warning('record_skip message_id=%s reason=missing_domain_or_email body=%s', message_id, body)
-                continue
+                if not domain or not email:
+                    LOGGER.warning('record_skip message_id=%s reason=missing_domain_or_email body=%s', message_id, body)
+                    continue
 
-            _process_message(domain, email, subscription, osintsearch)
+                _process_message(domain, email, subscription, osintsearch)
 
-        except (ValueError, KeyError, FileNotFoundError, sqlite3.Error) as exc:
-            LOGGER.exception('record_error message_id=%s error=%s', message_id, exc)
-            failures.append({'itemIdentifier': message_id})
+            except (ValueError, KeyError, FileNotFoundError, sqlite3.Error, BotoCoreError, ClientError) as exc:
+                LOGGER.exception('record_error message_id=%s error=%s', message_id, exc)
+                failures.append({'itemIdentifier': message_id})
+    finally:
+        _sqlite_cleanup_local_copy()
 
     LOGGER.info('handler_done records=%d failures=%d', len(event.get('Records', [])), len(failures))
     return {'batchItemFailures': failures}
