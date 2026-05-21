@@ -222,6 +222,30 @@ class HomeHandlerTests(unittest.TestCase):
             {'permutation': 'exampl3', 'enabled': 'OFF', 'unique_domains': 3, 'unique_sources': 2},
         ])
 
+    def test_get_domain_permutation_entries_uses_watchlist_metrics(self):
+        class WatchlistTable:
+            def get_item(self, **_kwargs):
+                return {
+                    'Item': {
+                        'permutations': [
+                            {'permutation': 'lukah', 'enabled': 'ON', 'unique_domains': 2, 'unique_sources': 2},
+                            {'permutation': 'lukac', 'enabled': 'ON', 'unique_domains': 1, 'unique_sources': 1},
+                            {'permutation': 'foo', 'enabled': 'OFF', 'unique_domains': 0, 'unique_sources': 0},
+                        ]
+                    }
+                }
+
+        with patch.object(home, '_get_env_table', return_value=WatchlistTable()):
+            entries = home._get_domain_permutation_entries('example.com', 'user@example.com')
+
+        by_term = {entry['permutation']: entry for entry in entries}
+        self.assertEqual(by_term['lukah']['unique_domains'], 2)
+        self.assertEqual(by_term['lukah']['unique_sources'], 2)
+        self.assertEqual(by_term['lukac']['unique_domains'], 1)
+        self.assertEqual(by_term['lukac']['unique_sources'], 1)
+        self.assertEqual(by_term['foo']['unique_domains'], 0)
+        self.assertEqual(by_term['foo']['unique_sources'], 0)
+
     def test_post_toggle_domain_permutation_success(self):
         event = {
             'requestContext': {'http': {'method': 'POST'}},

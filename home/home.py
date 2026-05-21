@@ -3130,11 +3130,8 @@ def _render_form(authorization_header, identity, domains=None, matched_slds=None
         }}
 
         async function getDomainPermutationTerms(domain) {{
-            let permutations = domainPermutationsCache.get(domain);
-            if (!permutations) {{
-                permutations = await fetchDomainPermutations(domain);
-                domainPermutationsCache.set(domain, permutations);
-            }}
+            const permutations = await fetchDomainPermutations(domain, true);
+            domainPermutationsCache.set(domain, permutations);
 
             const terms = Array.isArray(permutations?.terms) ? permutations.terms : [];
             return terms.map(term => normalizeDomainKey(term)).filter(term => term);
@@ -3305,14 +3302,8 @@ def _render_form(authorization_header, identity, domains=None, matched_slds=None
                 name: 'domain',
                 domain,
             }};
-            if (forceRefresh) {{
-                domainDetailsCache.delete(domain);
-            }}
-
-            let domainDetails = domainDetailsCache.get(domain);
-            if (!domainDetails) {{
-                domainDetails = await fetchDomainSections(domain, forceRefresh);
-            }}
+            domainDetailsCache.delete(domain);
+            const domainDetails = await fetchDomainSections(domain, true);
             const safeDomainDetails = (domainDetails && typeof domainDetails === 'object') ? domainDetails : {{}};
             const [resolvedDomainDetails, permutationTerms] = await Promise.all([
                 Promise.resolve(safeDomainDetails),
@@ -3329,15 +3320,9 @@ def _render_form(authorization_header, identity, domains=None, matched_slds=None
                 name: 'permutations',
                 domain,
             }};
-            if (forceRefresh) {{
-                domainPermutationsCache.delete(domain);
-            }}
-
-            let permutations = domainPermutationsCache.get(domain);
-            if (!permutations) {{
-                permutations = await fetchDomainPermutations(domain, forceRefresh);
-                domainPermutationsCache.set(domain, permutations);
-            }}
+            domainPermutationsCache.delete(domain);
+            const permutations = await fetchDomainPermutations(domain, true);
+            domainPermutationsCache.set(domain, permutations);
 
             const items = Array.isArray(permutations?.items) ? permutations.items : [];
             const terms = Array.isArray(permutations?.terms) ? permutations.terms : [];

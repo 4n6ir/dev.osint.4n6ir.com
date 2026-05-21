@@ -147,6 +147,168 @@ class SearchLambdaTests(unittest.TestCase):
         self.assertEqual(updated_permutations[0]['unique_sources'], 2)
 
         self.assertEqual(sync_osint.call_count, 1)
+        synced_results = sync_osint.call_args_list[0].args[2]
+        self.assertIn('bad-1.com', synced_results)
+        self.assertIn('bad-2.com', synced_results)
+
+    def test_invalid_sqlite_rows_are_excluded_from_metrics_and_results(self):
+        permutations = [
+            {'permutation': 'bad', 'enabled': 'ON', 'unique_domains': 0, 'unique_sources': 0},
+        ]
+        aggregate_metrics = {}
+        rows_by_term = {
+            'alpha': [('alpha', 'com', 'https://source/alpha')],
+            'bad': [
+                ('bad-valid', 'com', 'https://source/bad-1'),
+                ('bad-missing-tld', '', 'https://source/bad-2'),
+                ('', 'com', 'https://source/bad-3'),
+            ],
+        }
+
+        with patch.object(self.search_lambda, '_sqlite_fetch_rows', return_value=rows_by_term):
+            sqlite_results = self.search_lambda._apply_threshold_and_fetch(
+                'osint.sqlite3',
+                'alpha',
+                permutations,
+                threshold=0,
+                email='user@example.com',
+                domain='alpha.com',
+                aggregate_metrics=aggregate_metrics,
+            )
+
+        self.assertIn('bad-valid.com', sqlite_results)
+        self.assertNotIn('bad-missing-tld.', sqlite_results)
+        self.assertNotIn('.com', sqlite_results)
+        self.assertEqual(permutations[0]['unique_domains'], 1)
+        self.assertEqual(permutations[0]['unique_sources'], 1)
+
+    def test_metrics_match_normalized_result_set_sources(self):
+        permutations = [
+            {'permutation': 'lukah', 'enabled': 'ON', 'unique_domains': 0, 'unique_sources': 0},
+        ]
+        aggregate_metrics = {}
+        rows_by_term = {
+            'lukach': [('lukach', 'io', 'https://source/base')],
+            'lukah': [
+                ('x-lukah-1', 'com', 'https://source/a'),
+                ('x-lukah-1', 'com', 'https://source/b'),
+                ('x-lukah-2', 'net', 'https://source/a'),
+                ('x-lukah-3', '', 'https://source/invalid'),
+            ],
+        }
+
+        with patch.object(self.search_lambda, '_sqlite_fetch_rows', return_value=rows_by_term):
+            sqlite_results = self.search_lambda._apply_threshold_and_fetch(
+                'osint.sqlite3',
+                'lukach',
+                permutations,
+                threshold=0,
+                email='user@example.com',
+                domain='lukach.io',
+                aggregate_metrics=aggregate_metrics,
+            )
+
+        self.assertIn('x-lukah-1.com', sqlite_results)
+        self.assertEqual(
+            sqlite_results['x-lukah-1.com'][2],
+            ['https://source/a', 'https://source/b'],
+        )
+        self.assertEqual(permutations[0]['unique_domains'], 2)
+        self.assertEqual(permutations[0]['unique_sources'], 2)
+
+    def test_rows_with_full_domain_in_sld_are_accepted(self):
+        permutations = [
+            {'permutation': 'lukah', 'enabled': 'ON', 'unique_domains': 0, 'unique_sources': 0},
+        ]
+        aggregate_metrics = {}
+        rows_by_term = {
+            'lukach': [('lukach.io', '', 'https://source/base')],
+            'lukah': [
+                ('x-lukah-1.com', '', 'https://source/a'),
+                ('x-lukah-1.com', '', 'https://source/b'),
+            ],
+        }
+
+        with patch.object(self.search_lambda, '_sqlite_fetch_rows', return_value=rows_by_term):
+            sqlite_results = self.search_lambda._apply_threshold_and_fetch(
+                'osint.sqlite3',
+                'lukach',
+                permutations,
+                threshold=0,
+                email='user@example.com',
+                domain='lukach.io',
+                aggregate_metrics=aggregate_metrics,
+            )
+
+        self.assertIn('lukach.io', sqlite_results)
+        self.assertIn('x-lukah-1.com', sqlite_results)
+        self.assertEqual(
+            sqlite_results['x-lukah-1.com'][2],
+            ['https://source/a', 'https://source/b'],
+        )
+
+    def test_non_osint_file_updates_metrics_when_searched(self):
+        permutations = [
+            {'permutation': 'lukah', 'enabled': 'ON', 'unique_domains': 2, 'unique_sources': 2},
+        ]
+        aggregate_metrics = {
+            'lukah': {
+                'domains': {'x-lukah-1.com', 'x-lukah-2.net'},
+                'sources': {'https://source/a', 'https://source/b'},
+            }
+        }
+        rows_by_term = {
+            'lukach': [('lukach.io', '', 'https://source/base-non-osint')],
+            'lukah': [('x-lukah-3.org', '', 'https://source/c')],
+        }
+
+        with patch.object(self.search_lambda, '_sqlite_fetch_rows', return_value=rows_by_term):
+            sqlite_results = self.search_lambda._apply_threshold_and_fetch(
+                'malware.sqlite3',
+                'lukach',
+                permutations,
+                threshold=0,
+                email='user@example.com',
+                domain='lukach.io',
+                aggregate_metrics=aggregate_metrics,
+            )
+
+        self.assertIn('x-lukah-3.org', sqlite_results)
+        self.assertEqual(permutations[0]['unique_domains'], 3)
+        self.assertEqual(permutations[0]['unique_sources'], 3)
+
+    def test_permutation_metrics_do_not_count_partial_substrings(self):
+        permutations = [
+            {'permutation': 'lukac', 'enabled': 'ON', 'unique_domains': 0, 'unique_sources': 0},
+            {'permutation': 'lukah', 'enabled': 'ON', 'unique_domains': 0, 'unique_sources': 0},
+        ]
+        aggregate_metrics = {}
+        rows_by_term = {
+            'lukach': [('lukach', 'io', 'https://source/base')],
+            'lukac': [
+                ('lukach', 'io', 'https://source/base'),
+            ],
+            'lukah': [
+                ('x-lukah-1', 'com', 'https://source/a'),
+            ],
+        }
+
+        with patch.object(self.search_lambda, '_sqlite_fetch_rows', return_value=rows_by_term):
+            _ = self.search_lambda._apply_threshold_and_fetch(
+                'osint.sqlite3',
+                'lukach',
+                permutations,
+                threshold=0,
+                email='user@example.com',
+                domain='lukach.io',
+                aggregate_metrics=aggregate_metrics,
+            )
+
+        by_term = {entry['permutation']: entry for entry in permutations}
+        self.assertEqual(by_term['lukac']['unique_domains'], 0)
+        self.assertEqual(by_term['lukac']['unique_sources'], 0)
+        self.assertEqual(by_term['lukah']['unique_domains'], 1)
+        self.assertEqual(by_term['lukah']['unique_sources'], 1)
 
     def test_sync_table_uses_batch_writes(self):
         fake_table = _FakeTable()
