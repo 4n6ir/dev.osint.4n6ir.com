@@ -1125,8 +1125,7 @@ def _partition_suspect_domains(osint_domains, malware_domains):
 
         for domain in domains or []:
             normalized_domain = _normalize_domain(domain)
-            is_valid, _ = _validate_domain(normalized_domain)
-            if not is_valid or normalized_domain in seen:
+            if not normalized_domain or '.' not in normalized_domain or normalized_domain in seen:
                 continue
 
             seen.add(normalized_domain)
@@ -1136,11 +1135,9 @@ def _partition_suspect_domains(osint_domains, malware_domains):
 
     normalized_osint = _normalize_and_dedupe(osint_domains)
     normalized_malware = _normalize_and_dedupe(malware_domains)
-    malware_set = set(normalized_malware)
-    filtered_osint = [domain for domain in normalized_osint if domain not in malware_set]
 
     return {
-        'openSourceIntelligence': filtered_osint,
+        'openSourceIntelligence': normalized_osint,
         'domainsMonitorSubscription': normalized_malware,
     }
 
