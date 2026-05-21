@@ -29,11 +29,44 @@ TTL_SECONDS = 7 * 24 * 60 * 60
 
 WATCHLIST_TABLE = os.environ.get('WATCHLIST_TABLE', 'watchlist')
 OSINT_TABLE = os.environ.get('OSINT_TABLE', 'osint')
+MALWARE_TABLE = os.environ.get('MALWARE_TABLE', 'malware')
+DAILYREMOVE_TABLE = os.environ.get('DAILYREMOVE_TABLE', 'dailyremove')
+DAILYUPDATE_TABLE = os.environ.get('DAILYUPDATE_TABLE', 'dailyupdate')
+WEEKLYREMOVE_TABLE = os.environ.get('WEEKLYREMOVE_TABLE', 'weeklyremove')
+WEEKLYUPDATE_TABLE = os.environ.get('WEEKLYUPDATE_TABLE', 'weeklyupdate')
+MONTHLYREMOVE_TABLE = os.environ.get('MONTHLYREMOVE_TABLE', 'monthlyremove')
+MONTHLYUPDATE_TABLE = os.environ.get('MONTHLYUPDATE_TABLE', 'monthlyupdate')
 USERS_TABLE = os.environ.get('USERS_TABLE', 'users')
 SQLITE_BUCKET_NAME = os.environ.get('S3_SQLITE_BUCKET_NAME', '')
+
+# Ordered list of SQLite files searched when subscription=YES.
+# Index 0 is the base OSINT file; the final entry is the threshold/count
+# gate for watchlist writes when both osintsearch and subscription are YES.
+SQLITE_FILES_ORDERED = [
+    'osint.sqlite3',
+    'malware.sqlite3',
+    'dailyremove.sqlite3',
+    'dailyupdate.sqlite3',
+    'weeklyremove.sqlite3',
+    'weeklyupdate.sqlite3',
+    'monthlyremove.sqlite3',
+    'monthlyupdate.sqlite3',
+]
+SQLITE_FINAL_KEY = SQLITE_FILES_ORDERED[-1]  # monthlyupdate.sqlite3
+
+SQLITE_TARGET_TABLE_BY_KEY = {
+    'osint.sqlite3': OSINT_TABLE,
+    'malware.sqlite3': MALWARE_TABLE,
+    'dailyremove.sqlite3': DAILYREMOVE_TABLE,
+    'dailyupdate.sqlite3': DAILYUPDATE_TABLE,
+    'weeklyremove.sqlite3': WEEKLYREMOVE_TABLE,
+    'weeklyupdate.sqlite3': WEEKLYUPDATE_TABLE,
+    'monthlyremove.sqlite3': MONTHLYREMOVE_TABLE,
+    'monthlyupdate.sqlite3': MONTHLYUPDATE_TABLE,
+}
+
+# Legacy single-file constants kept for backward-compat with env override.
 TARGET_SQLITE_KEY = os.environ.get('TARGET_SQLITE_KEY', 'osint.sqlite3')
-SQLITE_PATH = '/tmp/osint.sqlite3'
-SQLITE_META_PATH = '/tmp/osint.sqlite3.meta.json'
 
 
 def _get_table(name):
@@ -102,40 +135,52 @@ def _update_watchlist_permutations(email, domain, permutations):
         LOGGER.exception('update_watchlist_permutations failed for email=%s domain=%s error=%s', email, domain, exc)
 
 
-def _sqlite_local_metadata():
-    if not os.path.exists(SQLITE_META_PATH):
+def _sqlite_local_path(s3_key):
+    safe = s3_key.replace('/', '_')
+    return f'/tmp/{safe}'
+
+
+def _sqlite_local_metadata_path(s3_key):
+    return _sqlite_local_path(s3_key) + '.meta.json'
+
+
+def _sqlite_local_metadata(s3_key):
+    meta_path = _sqlite_local_metadata_path(s3_key)
+    if not os.path.exists(meta_path):
         return None
 
     try:
-        with open(SQLITE_META_PATH, 'r', encoding='utf-8') as handle:
+        with open(meta_path, 'r', encoding='utf-8') as handle:
             return json.load(handle)
     except (OSError, ValueError):
         return None
 
 
-def _sqlite_store_local_metadata(etag, size):
-    with open(SQLITE_META_PATH, 'w', encoding='utf-8') as handle:
+def _sqlite_store_local_metadata(s3_key, etag, size):
+    meta_path = _sqlite_local_metadata_path(s3_key)
+    with open(meta_path, 'w', encoding='utf-8') as handle:
         json.dump({'etag': etag, 'size': size}, handle)
 
 
-def _sqlite_download_local_copy():
+def _sqlite_download_local_copy(s3_key):
     if not SQLITE_BUCKET_NAME:
         raise FileNotFoundError('S3_SQLITE_BUCKET_NAME is not configured')
 
-    metadata = S3_CLIENT.head_object(Bucket=SQLITE_BUCKET_NAME, Key=TARGET_SQLITE_KEY)
+    local_path = _sqlite_local_path(s3_key)
+    metadata = S3_CLIENT.head_object(Bucket=SQLITE_BUCKET_NAME, Key=s3_key)
     etag = metadata.get('ETag', '')
     size = int(metadata.get('ContentLength', 0) or 0)
-    local_metadata = _sqlite_local_metadata()
+    local_metadata = _sqlite_local_metadata(s3_key)
 
     if (
-        os.path.exists(SQLITE_PATH)
+        os.path.exists(local_path)
         and local_metadata is not None
         and local_metadata.get('etag') == etag
         and int(local_metadata.get('size', -1)) == size
     ):
-        return SQLITE_PATH
+        return local_path
 
-    temp_path = SQLITE_PATH + '.download'
+    temp_path = local_path + '.download'
     try:
         if os.path.exists(temp_path):
             os.remove(temp_path)
@@ -143,35 +188,35 @@ def _sqlite_download_local_copy():
         LOGGER.info(
             'sqlite_download_start bucket=%s key=%s local_path=%s size=%d',
             SQLITE_BUCKET_NAME,
-            TARGET_SQLITE_KEY,
-            SQLITE_PATH,
+            s3_key,
+            local_path,
             size,
         )
-        S3_CLIENT.download_file(SQLITE_BUCKET_NAME, TARGET_SQLITE_KEY, temp_path)
+        S3_CLIENT.download_file(SQLITE_BUCKET_NAME, s3_key, temp_path)
 
         downloaded_size = os.path.getsize(temp_path)
         if downloaded_size <= 0:
             raise FileNotFoundError(
-                f'Downloaded SQLite file is empty for s3://{SQLITE_BUCKET_NAME}/{TARGET_SQLITE_KEY}'
+                f'Downloaded SQLite file is empty for s3://{SQLITE_BUCKET_NAME}/{s3_key}'
             )
 
-        os.replace(temp_path, SQLITE_PATH)
-        _sqlite_store_local_metadata(etag, downloaded_size)
+        os.replace(temp_path, local_path)
+        _sqlite_store_local_metadata(s3_key, etag, downloaded_size)
         LOGGER.info(
             'sqlite_download_done bucket=%s key=%s local_path=%s size=%d',
             SQLITE_BUCKET_NAME,
-            TARGET_SQLITE_KEY,
-            SQLITE_PATH,
+            s3_key,
+            local_path,
             downloaded_size,
         )
-        return SQLITE_PATH
+        return local_path
     finally:
         if os.path.exists(temp_path):
             os.remove(temp_path)
 
 
-def _sqlite_connect():
-    sqlite_path = _sqlite_download_local_copy()
+def _sqlite_connect(s3_key):
+    sqlite_path = _sqlite_download_local_copy(s3_key)
 
     if not os.path.exists(sqlite_path):
         raise FileNotFoundError(f'SQLite not found at {sqlite_path}')
@@ -185,7 +230,14 @@ def _sqlite_connect():
 
 
 def _sqlite_cleanup_local_copy():
-    for path in (SQLITE_PATH, SQLITE_META_PATH):
+    all_keys = set(SQLITE_FILES_ORDERED) | {TARGET_SQLITE_KEY}
+    for s3_key in all_keys:
+        _sqlite_delete_one(s3_key)
+
+
+def _sqlite_delete_one(s3_key):
+    """Remove a single SQLite file and its metadata from /tmp to free disk space."""
+    for path in (_sqlite_local_path(s3_key), _sqlite_local_metadata_path(s3_key)):
         try:
             if os.path.exists(path):
                 os.remove(path)
@@ -254,15 +306,16 @@ def _sqlite_group_rows_by_term(rows, terms, exact_match):
     return rows_by_term
 
 
-def _sqlite_count_terms(sld, enabled_permutations):
+def _sqlite_count_terms(s3_key, sld, enabled_permutations):
     match_mode = 'exact' if len(sld) < 5 else 'contains'
     started = time.perf_counter()
-    conn = _sqlite_connect()
+    conn = _sqlite_connect(s3_key)
     try:
         use_fts = _sqlite_has_fts(conn)
         all_terms = _sqlite_all_terms(sld, enabled_permutations)
         LOGGER.info(
-            'sqlite_count_start sld=%s mode=%s enabled_permutations=%d use_fts=%s',
+            'sqlite_count_start s3_key=%s sld=%s mode=%s enabled_permutations=%d use_fts=%s',
+            s3_key,
             sld,
             match_mode,
             len(enabled_permutations),
@@ -291,7 +344,8 @@ def _sqlite_count_terms(sld, enabled_permutations):
                 ).fetchall()
             counts = _sqlite_count_rows_by_term(rows, all_terms, False)
         LOGGER.info(
-            'sqlite_count_done sld=%s terms=%d elapsed_ms=%d',
+            'sqlite_count_done s3_key=%s sld=%s terms=%d elapsed_ms=%d',
+            s3_key,
             sld,
             len(all_terms),
             int((time.perf_counter() - started) * 1000),
@@ -301,15 +355,16 @@ def _sqlite_count_terms(sld, enabled_permutations):
         conn.close()
 
 
-def _sqlite_fetch_rows(sld, enabled_permutations):
+def _sqlite_fetch_rows(s3_key, sld, enabled_permutations):
     match_mode = 'exact' if len(sld) < 5 else 'contains'
     started = time.perf_counter()
-    conn = _sqlite_connect()
+    conn = _sqlite_connect(s3_key)
     try:
         use_fts = _sqlite_has_fts(conn)
         all_terms = _sqlite_all_terms(sld, enabled_permutations)
         LOGGER.info(
-            'sqlite_fetch_start sld=%s mode=%s enabled_permutations=%d use_fts=%s',
+            'sqlite_fetch_start s3_key=%s sld=%s mode=%s enabled_permutations=%d use_fts=%s',
+            s3_key,
             sld,
             match_mode,
             len(enabled_permutations),
@@ -346,7 +401,8 @@ def _sqlite_fetch_rows(sld, enabled_permutations):
                 ).fetchall()
             rows_by_term = _sqlite_group_rows_by_term(rows, all_terms, False)
         LOGGER.info(
-            'sqlite_fetch_done sld=%s terms=%d elapsed_ms=%d',
+            'sqlite_fetch_done s3_key=%s sld=%s terms=%d elapsed_ms=%d',
+            s3_key,
             sld,
             len(all_terms),
             int((time.perf_counter() - started) * 1000),
@@ -356,7 +412,7 @@ def _sqlite_fetch_rows(sld, enabled_permutations):
         conn.close()
 
 
-def _list_osint_domains(email, domain):
+def _list_table_domains(table_name, email, domain):
     """
     Return items already stored in osint table:
       pk=OSINT# sk begins_with OSINT#<email>#<domain>#
@@ -367,7 +423,7 @@ def _list_osint_domains(email, domain):
     try:
         paginator = DYNAMODB_CLIENT.get_paginator('query')
         pages = paginator.paginate(
-            TableName=OSINT_TABLE,
+            TableName=table_name,
             KeyConditionExpression='pk = :pk AND begins_with(sk, :prefix)',
             ExpressionAttributeValues={
                 ':pk': {'S': 'OSINT#'},
@@ -384,23 +440,30 @@ def _list_osint_domains(email, domain):
                     result_value = parts[-1]
                     stored[result_value] = sk
     except (BotoCoreError, ClientError) as exc:
-        LOGGER.exception('list_osint_domains failed for email=%s domain=%s error=%s', email, domain, exc)
+        LOGGER.exception(
+            'list_table_domains failed table=%s email=%s domain=%s error=%s',
+            table_name,
+            email,
+            domain,
+            exc,
+        )
     return stored
 
 
-def _sync_osint_table(email, domain, sqlite_results, stored_items):
+def _sync_table(email, domain, sqlite_results, stored_items, table_name):
     """
     Batch-sync the osint table to reduce request count over the VPC gateway.
 
     sqlite_results: {fqdn: (sld, tld, source_url)}
     stored_items: {fqdn: sk}
     """
-    table = _get_table(OSINT_TABLE)
+    table = _get_table(table_name)
     added = 0
     removed = 0
 
     LOGGER.info(
-        'sync_osint_start email=%s domain=%s sqlite_results=%d existing=%d',
+        'sync_table_start table=%s email=%s domain=%s sqlite_results=%d existing=%d',
+        table_name,
         email,
         domain,
         len(sqlite_results),
@@ -436,14 +499,132 @@ def _sync_osint_table(email, domain, sqlite_results, stored_items):
                 )
                 removed += 1
     except (BotoCoreError, ClientError) as exc:
-        LOGGER.exception('sync_osint_table failed for email=%s domain=%s error=%s', email, domain, exc)
+        LOGGER.exception(
+            'sync_table failed table=%s email=%s domain=%s error=%s',
+            table_name,
+            email,
+            domain,
+            exc,
+        )
 
-    LOGGER.info('sync_osint_done email=%s domain=%s added=%d removed=%d', email, domain, added, removed)
+    LOGGER.info(
+        'sync_table_done table=%s email=%s domain=%s added=%d removed=%d',
+        table_name,
+        email,
+        domain,
+        added,
+        removed,
+    )
     return added, removed
 
 
+def _collect_sqlite_results(s3_key, sld, permutations):
+    """
+    Search one SQLite file and return accumulated domain results.
+    Does NOT modify permutation state and does NOT apply threshold logic.
+    Returns dict: {fqdn: (sld, tld, url)}
+    """
+    enabled_terms = {
+        p['permutation'] for p in permutations
+        if p['enabled'] == 'ON' and p['permutation']
+    }
+    rows_by_term = _sqlite_fetch_rows(s3_key, sld, enabled_terms)
+    sqlite_results = {}
+    for (rsld, rtld, url) in rows_by_term.get(sld, []):
+        fqdn = f'{rsld}.{rtld}'
+        sqlite_results[fqdn] = (rsld, rtld, url)
+    for p in permutations:
+        if p['enabled'] != 'ON':
+            continue
+        term = p['permutation']
+        for (rsld, rtld, url) in rows_by_term.get(term, []):
+            fqdn = f'{rsld}.{rtld}'
+            if fqdn not in sqlite_results:
+                sqlite_results[fqdn] = (rsld, rtld, url)
+    return sqlite_results
+
+
+def _apply_threshold_and_fetch(s3_key, sld, permutations, threshold, email, domain, persist_on_disable):
+    """
+    Count terms in one SQLite file, apply threshold logic, fetch rows.
+
+    - Updates permutations[*]['count'] with counts from this file.
+    - Disables any permutation whose count exceeds threshold (in-place).
+    - If persist_on_disable is True, writes the permutation state to watchlist
+      immediately when any permutation is disabled (to survive restarts).
+    - Returns {fqdn: (sld, tld, url)} for the file.
+    """
+    enabled_terms = {
+        p['permutation'] for p in permutations
+        if p['enabled'] == 'ON' and p['permutation']
+    }
+    counts = _sqlite_count_terms(s3_key, sld, enabled_terms)
+    for p in permutations:
+        term = p['permutation']
+        if term in counts:
+            p['count'] = counts[term]
+
+    if threshold > 0:
+        threshold_exceeded = any(
+            p['count'] > threshold and p['enabled'] == 'ON'
+            for p in permutations
+        )
+        if threshold_exceeded:
+            LOGGER.info(
+                'threshold_exceeded s3_key=%s email=%s domain=%s threshold=%d',
+                s3_key, email, domain, threshold,
+            )
+            for p in permutations:
+                if p['count'] > threshold and p['enabled'] == 'ON':
+                    p['enabled'] = 'OFF'
+
+            if persist_on_disable:
+                _update_watchlist_permutations(email, domain, permutations)
+
+            # Re-count with reduced enabled set.
+            enabled_terms = {
+                p['permutation'] for p in permutations
+                if p['enabled'] == 'ON' and p['permutation']
+            }
+            counts = _sqlite_count_terms(s3_key, sld, enabled_terms)
+            for p in permutations:
+                term = p['permutation']
+                p['count'] = counts.get(term, 0)
+
+    rows_by_term = _sqlite_fetch_rows(s3_key, sld, enabled_terms)
+    sqlite_results = {}
+    for (rsld, rtld, url) in rows_by_term.get(sld, []):
+        fqdn = f'{rsld}.{rtld}'
+        sqlite_results[fqdn] = (rsld, rtld, url)
+    for p in permutations:
+        if p['enabled'] != 'ON':
+            continue
+        term = p['permutation']
+        for (rsld, rtld, url) in rows_by_term.get(term, []):
+            fqdn = f'{rsld}.{rtld}'
+            if fqdn not in sqlite_results:
+                sqlite_results[fqdn] = (rsld, rtld, url)
+    return sqlite_results
+
+
 def _process_message(domain, email, subscription, osintsearch):
-    """Core search logic for one SQS message."""
+    """Core search logic for one SQS message.
+
+    Behaviour matrix
+    ----------------
+    osintsearch=YES  subscription=NO  → original single-file path (osint.sqlite3).
+                                        Threshold applied, watchlist counts updated.
+    osintsearch=YES  subscription=YES → all 8 SQLite files searched in order.
+                                        Threshold + auto-disable logic applied per file;
+                                        permutation state (enabled/disabled) carries
+                                        forward across files.  Watchlist counts written
+                                        only after the final file (monthlyupdate.sqlite3).
+    osintsearch=NO   subscription=YES → files 1-7 searched (osint.sqlite3 skipped).
+                                        No threshold checking, no watchlist permutation
+                                        updates.  Results accumulated and osint table
+                                        synced once at the end.
+    anything else                     → skipped.
+    """
 
     subscription_upper = str(subscription or '').strip().upper()
     osintsearch_upper = str(osintsearch or '').strip().upper()
@@ -456,125 +637,168 @@ def _process_message(domain, email, subscription, osintsearch):
         osintsearch_upper,
     )
 
-    # Only handle: subscription=NO and osintsearch=YES (sqlite-only path)
-    if subscription_upper != 'NO' or osintsearch_upper != 'YES':
+    # ---------------------------------------------------------------
+    # Case A: subscription=NO, osintsearch=YES  (original behaviour)
+    # ---------------------------------------------------------------
+    if subscription_upper == 'NO' and osintsearch_upper == 'YES':
+        watchlist_item = _get_watchlist_item(email, domain)
+        if not watchlist_item:
+            LOGGER.warning('process_message_skip email=%s domain=%s reason=watchlist_item_missing', email, domain)
+            return
+
+        sld = str(watchlist_item.get('sld', '')).strip().lower() or domain.split('.')[0].lower()
+        raw_permutations = watchlist_item.get('permutations', [])
+        permutations = [
+            {
+                'permutation': str(p.get('permutation', '')).strip().lower(),
+                'enabled': str(p.get('enabled', 'ON')).strip().upper(),
+                'count': int(p.get('count', 0) or 0),
+            }
+            for p in raw_permutations if isinstance(p, dict)
+        ]
+
         LOGGER.info(
-            'process_message_skip email=%s domain=%s reason=subscription_or_search_flag subscription=%s osintsearch=%s',
+            'watchlist_loaded email=%s domain=%s sld=%s permutations_total=%d permutations_enabled=%d',
+            email, domain, sld, len(permutations),
+            sum(1 for p in permutations if p['enabled'] == 'ON'),
+        )
+
+        threshold = _get_user_threshold(email)
+        LOGGER.info('threshold_loaded email=%s domain=%s threshold=%d', email, domain, threshold)
+
+        sqlite_results = _apply_threshold_and_fetch(
+            TARGET_SQLITE_KEY, sld, permutations, threshold, email, domain,
+            persist_on_disable=True,
+        )
+
+        # Always persist final state + counts.
+        _update_watchlist_permutations(email, domain, permutations)
+
+        stored_items = _list_table_domains(OSINT_TABLE, email, domain)
+        added_count, removed_count = _sync_table(
             email,
             domain,
-            subscription_upper,
-            osintsearch_upper,
+            sqlite_results,
+            stored_items,
+            OSINT_TABLE,
+        )
+
+        LOGGER.info(
+            'process_message_done email=%s domain=%s sqlite_results=%d previous=%d added=%d removed=%d',
+            email, domain, len(sqlite_results), len(stored_items), added_count, removed_count,
         )
         return
 
-    # --- 1. Fetch watchlist item to get SLD and permutations ---
-    watchlist_item = _get_watchlist_item(email, domain)
-    if not watchlist_item:
-        LOGGER.warning('process_message_skip email=%s domain=%s reason=watchlist_item_missing', email, domain)
-        return
+    # ---------------------------------------------------------------
+    # Cases B & C: subscription=YES
+    # ---------------------------------------------------------------
+    if subscription_upper == 'YES':
+        watchlist_item = _get_watchlist_item(email, domain)
+        if not watchlist_item:
+            LOGGER.warning('process_message_skip email=%s domain=%s reason=watchlist_item_missing', email, domain)
+            return
 
-    sld = str(watchlist_item.get('sld', '')).strip().lower()
-    if not sld:
-        sld = domain.split('.')[0].lower()
-
-    raw_permutations = watchlist_item.get('permutations', [])
-
-    permutations = []
-    for p in raw_permutations:
-        if not isinstance(p, dict):
-            continue
-        permutations.append({
-            'permutation': str(p.get('permutation', '')).strip().lower(),
-            'enabled': str(p.get('enabled', 'ON')).strip().upper(),
-            'count': int(p.get('count', 0) or 0),
-        })
-
-    LOGGER.info(
-        'watchlist_loaded email=%s domain=%s sld=%s permutations_total=%d permutations_enabled=%d',
-        email,
-        domain,
-        sld,
-        len(permutations),
-        sum(1 for p in permutations if p['enabled'] == 'ON'),
-    )
-
-    # --- 2. Retrieve threshold from users table ---
-    threshold = _get_user_threshold(email)
-    LOGGER.info('threshold_loaded email=%s domain=%s threshold=%d', email, domain, threshold)
-
-    # --- 3. First SQLite search pass ---
-    enabled_terms = {
-        p['permutation'] for p in permutations
-        if p['enabled'] == 'ON' and p['permutation']
-    }
-    counts = _sqlite_count_terms(sld, enabled_terms)
-
-    # --- 4. Capture per-permutation counts ---
-    for p in permutations:
-        term = p['permutation']
-        if term in counts:
-            p['count'] = counts[term]
-
-    # --- 5. Disable permutations exceeding threshold and re-run if needed ---
-    if threshold > 0:
-        threshold_exceeded = any(
-            p['count'] > threshold and p['enabled'] == 'ON'
-            for p in permutations
-        )
-
-        if threshold_exceeded:
-            LOGGER.info('threshold_exceeded email=%s domain=%s threshold=%d', email, domain, threshold)
-            for p in permutations:
-                if p['count'] > threshold and p['enabled'] == 'ON':
-                    p['enabled'] = 'OFF'
-
-            _update_watchlist_permutations(email, domain, permutations)
-
-            # Re-run with only the still-enabled permutations
-            enabled_terms = {
-                p['permutation'] for p in permutations
-                if p['enabled'] == 'ON' and p['permutation']
+        sld = str(watchlist_item.get('sld', '')).strip().lower() or domain.split('.')[0].lower()
+        raw_permutations = watchlist_item.get('permutations', [])
+        permutations = [
+            {
+                'permutation': str(p.get('permutation', '')).strip().lower(),
+                'enabled': str(p.get('enabled', 'ON')).strip().upper(),
+                'count': int(p.get('count', 0) or 0),
             }
-            counts = _sqlite_count_terms(sld, enabled_terms)
+            for p in raw_permutations if isinstance(p, dict)
+        ]
 
-            # Refresh counts using the post-threshold search run.
-            for p in permutations:
-                term = p['permutation']
-                p['count'] = counts.get(term, 0)
+        LOGGER.info(
+            'watchlist_loaded email=%s domain=%s sld=%s permutations_total=%d permutations_enabled=%d',
+            email, domain, sld, len(permutations),
+            sum(1 for p in permutations if p['enabled'] == 'ON'),
+        )
 
-    # Persist final permutation state and counts.
-    _update_watchlist_permutations(email, domain, permutations)
+        total_added = 0
+        total_removed = 0
+        files_synced = 0
 
-    rows_by_term = _sqlite_fetch_rows(sld, enabled_terms)
+        if osintsearch_upper == 'YES':
+            # Case B: threshold + auto-disable across all files; watchlist counts
+            # written only after the final file.
+            threshold = _get_user_threshold(email)
+            LOGGER.info('threshold_loaded email=%s domain=%s threshold=%d', email, domain, threshold)
 
-    # --- 6. Build complete sqlite result set: fqdn -> (sld, tld, url) ---
-    sqlite_results = {}
+            for s3_key in SQLITE_FILES_ORDERED:
+                is_final = (s3_key == SQLITE_FINAL_KEY)
+                LOGGER.info(
+                    'subscription_search_file email=%s domain=%s s3_key=%s is_final=%s',
+                    email, domain, s3_key, is_final,
+                )
+                file_results = _apply_threshold_and_fetch(
+                    s3_key, sld, permutations, threshold, email, domain,
+                    # Persist disables mid-stream so state survives a restart.
+                    persist_on_disable=not is_final,
+                )
 
-    for (rsld, rtld, url) in rows_by_term.get(sld, []):
-        fqdn = f'{rsld}.{rtld}'
-        sqlite_results[fqdn] = (rsld, rtld, url)
+                target_table = SQLITE_TARGET_TABLE_BY_KEY.get(s3_key, OSINT_TABLE)
+                stored_items = _list_table_domains(target_table, email, domain)
+                added_count, removed_count = _sync_table(
+                    email,
+                    domain,
+                    file_results,
+                    stored_items,
+                    target_table,
+                )
+                total_added += added_count
+                total_removed += removed_count
+                files_synced += 1
 
-    for p in permutations:
-        if p['enabled'] != 'ON':
-            continue
-        term = p['permutation']
-        for (rsld, rtld, url) in rows_by_term.get(term, []):
-            fqdn = f'{rsld}.{rtld}'
-            if fqdn not in sqlite_results:
-                sqlite_results[fqdn] = (rsld, rtld, url)
+                if is_final:
+                    # Final file: write complete permutation state + counts.
+                    _update_watchlist_permutations(email, domain, permutations)
 
-    # --- 7. Sync osint DynamoDB table with sqlite results ---
-    stored_items = _list_osint_domains(email, domain)  # {result_fqdn: sk}
-    added_count, removed_count = _sync_osint_table(email, domain, sqlite_results, stored_items)
+                # Free disk space before downloading the next file.
+                _sqlite_delete_one(s3_key)
 
+        else:
+            # Case C: subscription=YES, osintsearch=NO — skip osint.sqlite3,
+            # no threshold, no watchlist updates.
+            for s3_key in SQLITE_FILES_ORDERED[1:]:
+                LOGGER.info(
+                    'subscription_search_file email=%s domain=%s s3_key=%s',
+                    email, domain, s3_key,
+                )
+                file_results = _collect_sqlite_results(s3_key, sld, permutations)
+
+                target_table = SQLITE_TARGET_TABLE_BY_KEY.get(s3_key, OSINT_TABLE)
+                stored_items = _list_table_domains(target_table, email, domain)
+                added_count, removed_count = _sync_table(
+                    email,
+                    domain,
+                    file_results,
+                    stored_items,
+                    target_table,
+                )
+                total_added += added_count
+                total_removed += removed_count
+                files_synced += 1
+
+                # Free disk space before downloading the next file.
+                _sqlite_delete_one(s3_key)
+
+        LOGGER.info(
+            'process_message_done email=%s domain=%s files_synced=%d added=%d removed=%d',
+            email,
+            domain,
+            files_synced,
+            total_added,
+            total_removed,
+        )
+        return
+
+    # ---------------------------------------------------------------
+    # All other flag combinations → skip.
+    # ---------------------------------------------------------------
     LOGGER.info(
-        'process_message_done email=%s domain=%s sqlite_results=%d previous=%d added=%d removed=%d',
-        email,
-        domain,
-        len(sqlite_results),
-        len(stored_items),
-        added_count,
-        removed_count,
+        'process_message_skip email=%s domain=%s reason=flag_combination subscription=%s osintsearch=%s',
+        email, domain, subscription_upper, osintsearch_upper,
     )
 
 

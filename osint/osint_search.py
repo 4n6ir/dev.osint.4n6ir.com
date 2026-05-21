@@ -69,6 +69,13 @@ class OsintSearch(Stack):
                 'TARGET_SQLITE_KEY': 'osint.sqlite3',
                 'WATCHLIST_TABLE': watchlist_table.table_name,
                 'OSINT_TABLE': osint_table.table_name,
+                'MALWARE_TABLE': 'malware',
+                'DAILYREMOVE_TABLE': 'dailyremove',
+                'DAILYUPDATE_TABLE': 'dailyupdate',
+                'WEEKLYREMOVE_TABLE': 'weeklyremove',
+                'WEEKLYUPDATE_TABLE': 'weeklyupdate',
+                'MONTHLYREMOVE_TABLE': 'monthlyremove',
+                'MONTHLYUPDATE_TABLE': 'monthlyupdate',
                 'USERS_TABLE': users_table.table_name,
             },
             ephemeral_storage_size=Size.gibibytes(3),
@@ -81,6 +88,26 @@ class OsintSearch(Stack):
         watchlist_table.grant_read_write_data(role)
         osint_table.grant_read_write_data(role)
         users_table.grant_read_data(role)
+        role.add_to_policy(
+            _iam.PolicyStatement(
+                actions=[
+                    'dynamodb:GetItem',
+                    'dynamodb:PutItem',
+                    'dynamodb:DeleteItem',
+                    'dynamodb:Query',
+                    'dynamodb:BatchWriteItem',
+                ],
+                resources=[
+                    f'arn:aws:dynamodb:{region}:{account}:table/malware',
+                    f'arn:aws:dynamodb:{region}:{account}:table/dailyremove',
+                    f'arn:aws:dynamodb:{region}:{account}:table/dailyupdate',
+                    f'arn:aws:dynamodb:{region}:{account}:table/weeklyremove',
+                    f'arn:aws:dynamodb:{region}:{account}:table/weeklyupdate',
+                    f'arn:aws:dynamodb:{region}:{account}:table/monthlyremove',
+                    f'arn:aws:dynamodb:{region}:{account}:table/monthlyupdate',
+                ],
+            )
+        )
 
         _logs.LogGroup(
             self,

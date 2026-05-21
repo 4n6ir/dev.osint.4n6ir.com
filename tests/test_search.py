@@ -15,6 +15,13 @@ os.environ.setdefault('AWS_DEFAULT_REGION', 'us-east-1')
 os.environ.setdefault('AWS_REGION', 'us-east-1')
 os.environ.setdefault('WATCHLIST_TABLE', 'watchlist-table')
 os.environ.setdefault('OSINT_TABLE', 'osint-table')
+os.environ.setdefault('MALWARE_TABLE', 'malware-table')
+os.environ.setdefault('DAILYREMOVE_TABLE', 'dailyremove-table')
+os.environ.setdefault('DAILYUPDATE_TABLE', 'dailyupdate-table')
+os.environ.setdefault('WEEKLYREMOVE_TABLE', 'weeklyremove-table')
+os.environ.setdefault('WEEKLYUPDATE_TABLE', 'weeklyupdate-table')
+os.environ.setdefault('MONTHLYREMOVE_TABLE', 'monthlyremove-table')
+os.environ.setdefault('MONTHLYUPDATE_TABLE', 'monthlyupdate-table')
 os.environ.setdefault('USERS_TABLE', 'users-table')
 
 
@@ -89,13 +96,13 @@ class SearchLambdaTests(unittest.TestCase):
             with patch.object(self.search_lambda, 'S3_CLIENT', fake_s3_client), \
                     patch.object(self.search_lambda, 'SQLITE_BUCKET_NAME', 'sqlite-bucket'), \
                     patch.object(self.search_lambda, 'TARGET_SQLITE_KEY', 'osint.sqlite3'), \
-                    patch.object(self.search_lambda, 'SQLITE_PATH', local_path), \
-                    patch.object(self.search_lambda, 'SQLITE_META_PATH', meta_path):
-                first_conn = self.search_lambda._sqlite_connect()
+                    patch.object(self.search_lambda, '_sqlite_local_path', return_value=local_path), \
+                    patch.object(self.search_lambda, '_sqlite_local_metadata_path', return_value=meta_path):
+                first_conn = self.search_lambda._sqlite_connect('osint.sqlite3')
                 first_rows = first_conn.execute('SELECT value FROM example').fetchall()
                 first_conn.close()
 
-                second_conn = self.search_lambda._sqlite_connect()
+                second_conn = self.search_lambda._sqlite_connect('osint.sqlite3')
                 second_rows = second_conn.execute('SELECT value FROM example').fetchall()
                 second_conn.close()
 
@@ -125,14 +132,14 @@ class SearchLambdaTests(unittest.TestCase):
                 patch.object(self.search_lambda, '_sqlite_count_terms', side_effect=[first_counts, second_counts]) as sqlite_count_terms, \
                 patch.object(self.search_lambda, '_sqlite_fetch_rows', return_value=final_rows) as sqlite_fetch_rows, \
                 patch.object(self.search_lambda, '_update_watchlist_permutations') as update_watchlist, \
-                patch.object(self.search_lambda, '_list_osint_domains', return_value={}), \
-                patch.object(self.search_lambda, '_sync_osint_table', return_value=(1, 0)) as sync_osint:
+                patch.object(self.search_lambda, '_list_table_domains', return_value={}), \
+                patch.object(self.search_lambda, '_sync_table', return_value=(1, 0)) as sync_osint:
             self.search_lambda._process_message('alpha.com', 'user@example.com', 'NO', 'YES')
 
         self.assertEqual(sqlite_count_terms.call_count, 2)
-        self.assertEqual(sqlite_count_terms.call_args_list[0].args[1], {'bad'})
-        self.assertEqual(sqlite_count_terms.call_args_list[1].args[1], set())
-        sqlite_fetch_rows.assert_called_once_with('alpha', set())
+        self.assertEqual(sqlite_count_terms.call_args_list[0].args[2], {'bad'})
+        self.assertEqual(sqlite_count_terms.call_args_list[1].args[2], set())
+        sqlite_fetch_rows.assert_called_once_with('osint.sqlite3', 'alpha', set())
         self.assertEqual(update_watchlist.call_count, 2)
 
         first_update_permutations = update_watchlist.call_args_list[0].args[2]
@@ -141,7 +148,7 @@ class SearchLambdaTests(unittest.TestCase):
 
         self.assertEqual(sync_osint.call_count, 1)
 
-    def test_sync_osint_table_uses_batch_writes(self):
+    def test_sync_table_uses_batch_writes(self):
         fake_table = _FakeTable()
         sqlite_results = {
             'new.com': ('new', 'com', 'https://source/new'),
@@ -153,11 +160,12 @@ class SearchLambdaTests(unittest.TestCase):
         }
 
         with patch.object(self.search_lambda, '_get_table', return_value=fake_table):
-            added, removed = self.search_lambda._sync_osint_table(
+            added, removed = self.search_lambda._sync_table(
                 email='user@example.com',
                 domain='alpha.com',
                 sqlite_results=sqlite_results,
                 stored_items=stored_items,
+                table_name='osint-table',
             )
 
         self.assertEqual(added, 1)
@@ -195,6 +203,19 @@ class SearchLambdaTests(unittest.TestCase):
         process_message.assert_called_once_with('alpha.com', 'user@example.com', 'NO', 'YES')
         cleanup_local_copy.assert_called_once()
         self.assertEqual(response, {'batchItemFailures': []})
+
+    def test_sqlite_target_table_mapping_is_one_to_one(self):
+        expected_mapping = {
+            'osint.sqlite3': os.environ['OSINT_TABLE'],
+            'malware.sqlite3': os.environ['MALWARE_TABLE'],
+            'dailyremove.sqlite3': os.environ['DAILYREMOVE_TABLE'],
+            'dailyupdate.sqlite3': os.environ['DAILYUPDATE_TABLE'],
+            'weeklyremove.sqlite3': os.environ['WEEKLYREMOVE_TABLE'],
+            'weeklyupdate.sqlite3': os.environ['WEEKLYUPDATE_TABLE'],
+            'monthlyremove.sqlite3': os.environ['MONTHLYREMOVE_TABLE'],
+            'monthlyupdate.sqlite3': os.environ['MONTHLYUPDATE_TABLE'],
+        }
+        self.assertEqual(self.search_lambda.SQLITE_TARGET_TABLE_BY_KEY, expected_mapping)
 
 
 if __name__ == '__main__':

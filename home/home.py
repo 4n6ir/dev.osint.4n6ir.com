@@ -171,6 +171,32 @@ def _get_authorization(event):
     return headers.get('authorization') or headers.get('Authorization') or ''
 
 
+def _get_header_value(event, header_name):
+    headers = event.get('headers') or {}
+    if not isinstance(headers, dict):
+        return ''
+
+    normalized_name = str(header_name or '').strip().lower()
+    if not normalized_name:
+        return ''
+
+    for key, value in headers.items():
+        if str(key).strip().lower() == normalized_name:
+            return str(value or '')
+
+    return ''
+
+
+def _is_force_refresh(event):
+    value = _get_header_value(event, 'x-osint-refresh')
+    return str(value).strip().lower() in ('1', 'true', 'yes', 'force')
+
+
+def _clear_runtime_caches():
+    MATCHED_SLD_CACHE.clear()
+    SEARCH_FIELDS_CACHE.clear()
+
+
 def _sanitize_event_for_logging(event):
     if not isinstance(event, dict):
         return event
@@ -979,81 +1005,6 @@ def _extract_values(value):
     return []
 
 
-def _extract_domain_value(item, sld):
-    candidates = []
-
-    for value in _extract_values(item.get('sk')):
-        sk_prefix = f'OSINT#{sld}#'
-        if value.startswith(sk_prefix):
-            candidates.append(value[len(sk_prefix):])
-
-    for key in ('domain', 'fqdn', 'host', 'name'):
-        candidates.extend(_extract_values(item.get(key)))
-
-    for candidate in candidates:
-        normalized = _normalize_domain(candidate)
-        if normalized and '.' in normalized:
-            return normalized
-
-    return ''
-
-
-def _query_with_prefix(table_identifier, sld, sk_prefix):
-    domains = []
-    expression_values = {
-        ':pk': {'S': 'OSINT#'},
-        ':sk': {'S': sk_prefix},
-    }
-    query_kwargs = {
-        'TableName': table_identifier,
-        'KeyConditionExpression': 'pk = :pk AND begins_with(sk, :sk)',
-        'ExpressionAttributeValues': expression_values,
-        'ProjectionExpression': '#sk, #domain, #fqdn, #host, #name',
-        'ExpressionAttributeNames': {
-            '#sk': 'sk',
-            '#domain': 'domain',
-            '#fqdn': 'fqdn',
-            '#host': 'host',
-            '#name': 'name',
-        },
-    }
-
-    while True:
-        response = DYNAMODB_CLIENT.query(**query_kwargs)
-        for item in response.get('Items', []):
-            normalized_item = {
-                key: next(iter(value.values())) if isinstance(value, dict) and value else value
-                for key, value in item.items()
-            }
-            normalized_domain = _extract_domain_value(normalized_item, sld)
-            if normalized_domain:
-                domains.append(normalized_domain)
-
-        last_evaluated_key = response.get('LastEvaluatedKey')
-        if not last_evaluated_key:
-            break
-        query_kwargs['ExclusiveStartKey'] = last_evaluated_key
-
-    return domains
-
-
-def _query_paginated_domains(table_identifier, sld):
-    prefixes = [
-        f'OSINT#{sld}#',
-        f'OSINT#{sld}',
-    ]
-    all_domains = []
-
-    for prefix in prefixes:
-        try:
-            all_domains.extend(_query_with_prefix(table_identifier, sld, prefix))
-        except (BotoCoreError, ClientError, KeyError, TypeError) as exc:
-            print(f'WM query failed for prefix {prefix} on table {table_identifier}: {exc}')
-            continue
-
-    return sorted(set(all_domains))
-
-
 def _query_osint_domains(email, domain):
     normalized_email = str(email or '').strip().lower()
     normalized_domain = _normalize_domain(domain)
@@ -1069,6 +1020,7 @@ def _query_osint_domains(email, domain):
     for table_identifier in table_identifiers:
         query_kwargs = {
             'TableName': table_identifier,
+            'ConsistentRead': True,
             'KeyConditionExpression': 'pk = :pk AND begins_with(sk, :sk)',
             'ExpressionAttributeValues': {
                 ':pk': {'S': 'OSINT#'},
@@ -1105,15 +1057,67 @@ def _query_osint_domains(email, domain):
     return sorted(set(all_domains))
 
 
-def _load_section_domains(sld, *env_keys):
+def _query_scoped_domains(table_identifier, email, domain):
+    normalized_email = str(email or '').strip().lower()
+    normalized_domain = _normalize_domain(domain)
+    if not normalized_email or normalized_email == 'unknown' or not normalized_domain:
+        return []
+
+    all_domains = []
+    prefix = f'OSINT#{normalized_email}#{normalized_domain}#'
+    query_kwargs = {
+        'TableName': table_identifier,
+        'ConsistentRead': True,
+        'KeyConditionExpression': 'pk = :pk AND begins_with(sk, :sk)',
+        'ExpressionAttributeValues': {
+            ':pk': {'S': 'OSINT#'},
+            ':sk': {'S': prefix},
+        },
+        'ProjectionExpression': '#result, #domain, #sk',
+        'ExpressionAttributeNames': {
+            '#result': 'result',
+            '#domain': 'domain',
+            '#sk': 'sk',
+        },
+    }
+
+    while True:
+        response = DYNAMODB_CLIENT.query(**query_kwargs)
+        for item in response.get('Items', []):
+            result_value = _normalize_domain(item.get('result', {}).get('S', ''))
+            if result_value:
+                all_domains.append(result_value)
+                continue
+
+            fallback_domain = _normalize_domain(item.get('domain', {}).get('S', ''))
+            if fallback_domain:
+                all_domains.append(fallback_domain)
+                continue
+
+            sk_value = str(item.get('sk', {}).get('S', '')).strip()
+            if sk_value.startswith(prefix):
+                trailing = sk_value[len(prefix):].strip('#')
+                parsed_domain = _normalize_domain(trailing)
+                if parsed_domain:
+                    all_domains.append(parsed_domain)
+
+        last_evaluated_key = response.get('LastEvaluatedKey')
+        if not last_evaluated_key:
+            break
+        query_kwargs['ExclusiveStartKey'] = last_evaluated_key
+
+    return sorted(set(all_domains))
+
+
+def _load_section_domains(email, domain, *env_keys):
     table_identifiers = _resolve_table_identifiers(*env_keys)
     if not table_identifiers:
         return []
 
     for table_identifier in table_identifiers:
-        domains = _query_paginated_domains(table_identifier, sld)
-        if domains:
-            return domains
+        scoped_domains = _query_scoped_domains(table_identifier, email, domain)
+        if scoped_domains:
+            return scoped_domains
 
     return []
 
@@ -1287,22 +1291,21 @@ def _get_domain_sections(domain, email=''):
     if not is_valid:
         return {}
 
-    sld, _ = _split_domain(normalized_domain)
     osint = _query_osint_domains(email, normalized_domain)
-    malware = _load_section_domains(sld, 'WM_MALWARE')
+    malware = _load_section_domains(email, normalized_domain, 'WM_MALWARE')
     suspect_domains = _partition_suspect_domains(osint, malware)
 
     return {
         'suspect': suspect_domains,
         'newRegistrations': {
-            'daily': _load_section_domains(sld, 'WM_DAILYUPDATE'),
-            'weekly': _load_section_domains(sld, 'WM_WEEKLYUPDATE'),
-            'monthly': _load_section_domains(sld, 'WM_MONTHLY', 'WM_MONTHLYUPDATE'),
+            'daily': _load_section_domains(email, normalized_domain, 'WM_DAILYUPDATE'),
+            'weekly': _load_section_domains(email, normalized_domain, 'WM_WEEKLYUPDATE'),
+            'monthly': _load_section_domains(email, normalized_domain, 'WM_MONTHLY', 'WM_MONTHLYUPDATE'),
         },
         'expiredRegistrations': {
-            'daily': _load_section_domains(sld, 'WM_DAILYREMOVE'),
-            'weekly': _load_section_domains(sld, 'WM_WEEKLYREMOVE'),
-            'monthly': _load_section_domains(sld, 'WM_MONTHLYREMOVE'),
+            'daily': _load_section_domains(email, normalized_domain, 'WM_DAILYREMOVE'),
+            'weekly': _load_section_domains(email, normalized_domain, 'WM_WEEKLYREMOVE'),
+            'monthly': _load_section_domains(email, normalized_domain, 'WM_MONTHLYREMOVE'),
         },
         '_noDomainsMonitor': False,
     }
@@ -2149,10 +2152,28 @@ def _render_form(authorization_header, identity, domains=None, matched_slds=None
         var domainDetailsCache = new Map();
         var domainPermutationsCache = new Map();
 
+        function buildAuthHeaders(authHeader, forceRefresh = false) {{
+            const headers = authHeader ? {{ 'Authorization': authHeader }} : {{}};
+            if (forceRefresh) {{
+                headers['X-OSINT-Refresh'] = '1';
+            }}
+            return headers;
+        }}
+
+        function clearDomainViewCaches() {{
+            domainDetailsCache.clear();
+            domainPermutationsCache.clear();
+        }}
+
         function containsSldMatch(item, matchSld) {{
-            const normalizedItem = String(item || '').trim().toLowerCase();
-            const normalizedMatch = String(matchSld || '').trim().toLowerCase();
-            return normalizedItem.includes(normalizedMatch);
+            const normalizedItem = normalizeDomainKey(item);
+            const normalizedMatch = normalizeDomainKey(matchSld);
+            if (!normalizedItem || !normalizedMatch) {{
+                return false;
+            }}
+
+            const itemSld = extractSld(normalizedItem);
+            return itemSld.includes(normalizedMatch);
         }}
 
         function setRefreshButtonsDisabled(disabled) {{
@@ -2248,7 +2269,7 @@ def _render_form(authorization_header, identity, domains=None, matched_slds=None
             }}
         }}
 
-        async function goHome() {{
+        async function goHome(forceRefresh = false) {{
             activeView = {{
                 name: 'home',
                 domain: ''
@@ -2259,7 +2280,7 @@ def _render_form(authorization_header, identity, domains=None, matched_slds=None
                     method: 'GET',
                     credentials: 'include',
                     cache: 'no-store',
-                    headers: authHeader ? {{ 'Authorization': authHeader }} : {{}}
+                    headers: buildAuthHeaders(authHeader, forceRefresh)
                 }});
                 if (!r.ok || r.redirected) {{
                     throw new Error('Home reload was redirected or failed: ' + r.status);
@@ -2289,24 +2310,25 @@ def _render_form(authorization_header, identity, domains=None, matched_slds=None
 
             try {{
                 if (activeView.name === 'domain' && activeView.domain) {{
-                    domainDetailsCache.delete(activeView.domain);
-                    domainPermutationsCache.delete(activeView.domain);
-                    await showDomain(activeView.domain);
+                    clearDomainViewCaches();
+                    await showDomain(activeView.domain, true);
                     return;
                 }}
 
                 if (activeView.name === 'permutations' && activeView.domain) {{
-                    domainPermutationsCache.delete(activeView.domain);
-                    await showPermutations(activeView.domain);
+                    clearDomainViewCaches();
+                    await showPermutations(activeView.domain, true);
                     return;
                 }}
 
                 if (activeView.name === 'settings') {{
-                    showSettings();
+                    clearDomainViewCaches();
+                    await goHome(true);
                     return;
                 }}
 
-                await goHome();
+                clearDomainViewCaches();
+                await goHome(true);
             }} catch (err) {{
                 showRefreshError('Refresh failed. Please try again.');
             }} finally {{
@@ -2315,7 +2337,7 @@ def _render_form(authorization_header, identity, domains=None, matched_slds=None
             }}
         }}
 
-        async function fetchDomainSections(domain) {{
+        async function fetchDomainSections(domain, forceRefresh = false) {{
             if (domainSectionsAbortController) {{
                 domainSectionsAbortController.abort();
             }}
@@ -2331,7 +2353,7 @@ def _render_form(authorization_header, identity, domains=None, matched_slds=None
                     signal: requestController.signal,
                     headers: {{
                         'Content-Type': 'application/json',
-                        ...(authHeader ? {{ 'Authorization': authHeader }} : {{}})
+                        ...buildAuthHeaders(authHeader, forceRefresh)
                     }},
                     body: JSON.stringify({{ action: 'GetDomainSections', entry: domain }})
                 }});
@@ -2347,7 +2369,7 @@ def _render_form(authorization_header, identity, domains=None, matched_slds=None
             }}
         }}
 
-        async function fetchDomainPermutations(domain) {{
+        async function fetchDomainPermutations(domain, forceRefresh = false) {{
             if (domainPermutationsAbortController) {{
                 domainPermutationsAbortController.abort();
             }}
@@ -2363,7 +2385,7 @@ def _render_form(authorization_header, identity, domains=None, matched_slds=None
                     signal: requestController.signal,
                     headers: {{
                         'Content-Type': 'application/json',
-                        ...(authHeader ? {{ 'Authorization': authHeader }} : {{}})
+                        ...buildAuthHeaders(authHeader, forceRefresh)
                     }},
                     body: JSON.stringify({{ action: 'GetDomainPermutations', entry: domain }})
                 }});
@@ -2539,17 +2561,32 @@ def _render_form(authorization_header, identity, domains=None, matched_slds=None
                 .map(term => normalizeDomainKey(term))
                 .filter(term => term);
             
-            // Only mark the SLD part (before the first dot) if it exactly matches
+            // Exact/high-priority style applies to matched SLD substrings in the left label.
             if (safeExactTerms.length > 0) {{
                 const dotIndex = normalizedText.indexOf('.');
                 const domainSld = dotIndex > 0 ? normalizedText.substring(0, dotIndex) : normalizedText;
-                
-                if (safeExactTerms.some(term => term === domainSld)) {{
-                    // Mark the entire SLD part as styleCode 2 (exact match)
-                    for (let idx = 0; idx < dotIndex; idx += 1) {{
-                        styleMap[idx] = 2;
+                const sldEndIndex = dotIndex > 0 ? dotIndex : rawText.length;
+
+                safeExactTerms.forEach((term) => {{
+                    if (!term) {{
+                        return;
                     }}
-                }}
+
+                    let startIndex = 0;
+                    while (startIndex < domainSld.length) {{
+                        const matchIndex = domainSld.indexOf(term, startIndex);
+                        if (matchIndex === -1) {{
+                            break;
+                        }}
+
+                        const endIndex = matchIndex + term.length;
+                        for (let idx = matchIndex; idx < endIndex && idx < sldEndIndex; idx += 1) {{
+                            styleMap[idx] = 2;
+                        }}
+
+                        startIndex = endIndex;
+                    }}
+                }});
             }}
 
             if (!styleMap.some(value => value > 0)) {{
@@ -2591,7 +2628,8 @@ def _render_form(authorization_header, identity, domains=None, matched_slds=None
                 return false;
             }}
 
-            return normalizedItem.includes(normalizedMatch);
+            const itemSld = extractSld(normalizedItem);
+            return itemSld.includes(normalizedMatch);
         }}
 
         function getHeaderHighlightLevel(items, matchSld, permutationTerms) {{
@@ -2631,8 +2669,16 @@ def _render_form(authorization_header, identity, domains=None, matched_slds=None
                     const hasExactMatch = containsSldMatch(item, matchSld);
                     const hasPermutationMatch = containsPermutationMatch(item, permutationTerms);
                     const highlightItem = emphasize && (hasExactMatch || hasPermutationMatch);
-                    const rowExactTerms = hasExactMatch ? [matchSld] : [];
-                    return '<li>' + (highlightItem ? highlightDomainSubstrings(item, rowExactTerms, permutationTerms) : escapeHtml(item)) + '</li>';
+                    if (!highlightItem) {{
+                        return '<li>' + escapeHtml(item) + '</li>';
+                    }}
+
+                    if (hasExactMatch) {{
+                        // Priority findings: highlight only the matched SLD substring in red.
+                        return '<li>' + highlightDomainSubstrings(item, [matchSld], []) + '</li>';
+                    }}
+
+                    return '<li>' + highlightDomainSubstrings(item, [], permutationTerms) + '</li>';
                 }})
                 .join('');
             return '<ol>' + rows + '</ol>';
@@ -2860,14 +2906,18 @@ def _render_form(authorization_header, identity, domains=None, matched_slds=None
                 return parsed;
             }}
 
-        async function showDomain(domain) {{
+        async function showDomain(domain, forceRefresh = false) {{
             activeView = {{
                 name: 'domain',
                 domain,
             }};
+            if (forceRefresh) {{
+                domainDetailsCache.delete(domain);
+            }}
+
             let domainDetails = domainDetailsCache.get(domain);
             if (!domainDetails) {{
-                domainDetails = await fetchDomainSections(domain);
+                domainDetails = await fetchDomainSections(domain, forceRefresh);
             }}
             const safeDomainDetails = (domainDetails && typeof domainDetails === 'object') ? domainDetails : {{}};
             const [resolvedDomainDetails, permutationTerms] = await Promise.all([
@@ -2880,14 +2930,18 @@ def _render_form(authorization_header, identity, domains=None, matched_slds=None
             }});
         }}
 
-        async function showPermutations(domain) {{
+        async function showPermutations(domain, forceRefresh = false) {{
             activeView = {{
                 name: 'permutations',
                 domain,
             }};
+            if (forceRefresh) {{
+                domainPermutationsCache.delete(domain);
+            }}
+
             let permutations = domainPermutationsCache.get(domain);
             if (!permutations) {{
-                permutations = await fetchDomainPermutations(domain);
+                permutations = await fetchDomainPermutations(domain, forceRefresh);
                 domainPermutationsCache.set(domain, permutations);
             }}
 
@@ -3417,6 +3471,9 @@ def _normalize_action(action):
 
 def _handle_request(event, _context):
     event = event or {}
+    if _is_force_refresh(event):
+        _clear_runtime_caches()
+
     method = _get_method(event)
     authorization_header = _get_authorization(event)
 

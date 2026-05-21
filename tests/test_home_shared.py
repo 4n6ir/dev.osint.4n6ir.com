@@ -105,7 +105,7 @@ class WebUiHandlerTests(unittest.TestCase):
             patch.object(home_shared, '_get_permutation_count', return_value=1) as get_count:
             home_shared._handle_request(event, None)  # noqa: SLF001
 
-        get_sections.assert_called_once_with('example.com')
+        get_sections.assert_called_once_with('example.com', 'user@example.com')
         get_count.assert_called_once_with('example.com', 'user@example.com')
         fetch_identity.assert_called_once_with('token')
 
