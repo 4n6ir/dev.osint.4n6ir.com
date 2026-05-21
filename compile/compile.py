@@ -143,7 +143,6 @@ def _stage_source(bucket_name: str, source: str, source_keys: list[str], tmpdir:
 	skipped_missing = 0
 
 	for key in sorted(source_keys):
-		print(f'Reading s3://{bucket_name}/{key}')
 		try:
 			response = S3_CLIENT.get_object(Bucket=bucket_name, Key=key)
 		except S3_CLIENT.exceptions.NoSuchKey:
@@ -189,7 +188,6 @@ def _stage_source(bucket_name: str, source: str, source_keys: list[str], tmpdir:
 		)
 
 	_ = chunk_index
-	_log_tmp_usage(tmpdir, f'after-stage-source-{source}')
 	return stage_path, count_before, skipped_missing
 
 
@@ -248,7 +246,6 @@ def handler(event, context):
 				_ = _merge_two_sorted_files(global_stage_path, staged_source_path, global_merge_path)
 				os.replace(global_merge_path, global_stage_path)
 				os.remove(staged_source_path)
-				_log_tmp_usage(tmpdir, f'after-merge-source-{source}')
 
 			final_path = os.path.join(tmpdir, 'osint.csv')
 			count_after = _count_lines(global_stage_path)

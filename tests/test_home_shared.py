@@ -114,16 +114,16 @@ class WebUiHandlerTests(unittest.TestCase):
 
         with patch.object(home_shared, '_fetch_user_identity', return_value={'email': 'user@example.com'}), \
                 patch.object(home_shared, '_get_domain_permutation_entries', return_value=[
-                    {'permutation': 'a', 'enabled': 'ON', 'count': 7},
-                    {'permutation': 'b', 'enabled': 'OFF', 'count': 1},
+                    {'permutation': 'a', 'enabled': 'ON', 'unique_domains': 7, 'unique_sources': 3},
+                    {'permutation': 'b', 'enabled': 'OFF', 'unique_domains': 1, 'unique_sources': 1},
                 ]):
             response = home_shared._handle_request(event, None)  # noqa: SLF001
 
         payload = json.loads(response['body'])
         self.assertEqual(payload['permutations'], ['a'])
         self.assertEqual(payload['permutationStates'], [
-            {'permutation': 'a', 'enabled': 'ON', 'count': 7},
-            {'permutation': 'b', 'enabled': 'OFF', 'count': 1},
+            {'permutation': 'a', 'enabled': 'ON', 'unique_domains': 7, 'unique_sources': 3},
+            {'permutation': 'b', 'enabled': 'OFF', 'unique_domains': 1, 'unique_sources': 1},
         ])
 
     def test_post_get_domain_permutations_failure_falls_back(self):

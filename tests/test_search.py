@@ -117,44 +117,52 @@ class SearchLambdaTests(unittest.TestCase):
         watchlist_item = {
             'sld': 'alpha',
             'permutations': [
-                {'permutation': 'bad', 'enabled': 'ON', 'count': 0},
+                {'permutation': 'bad', 'enabled': 'ON', 'unique_domains': 0, 'unique_sources': 0},
             ],
         }
 
-        first_counts = {'alpha': 1, 'bad': 5}
         final_rows = {
             'alpha': [('alpha', 'com', 'https://source/alpha')],
+            'bad': [
+                ('bad-1', 'com', 'https://source/bad-a'),
+                ('bad-2', 'com', 'https://source/bad-b'),
+            ],
         }
 
         with patch.object(self.search_lambda, '_get_watchlist_item', return_value=watchlist_item), \
                 patch.object(self.search_lambda, '_get_user_threshold', return_value=1), \
-                patch.object(self.search_lambda, '_sqlite_count_terms', return_value=first_counts) as sqlite_count_terms, \
                 patch.object(self.search_lambda, '_sqlite_fetch_rows', return_value=final_rows) as sqlite_fetch_rows, \
                 patch.object(self.search_lambda, '_update_watchlist_permutations') as update_watchlist, \
                 patch.object(self.search_lambda, '_list_table_domains', return_value={}), \
                 patch.object(self.search_lambda, '_sync_table', return_value=(1, 0)) as sync_osint:
             self.search_lambda._process_message('alpha.com', 'user@example.com', 'NO', 'YES')
 
-        self.assertEqual(sqlite_count_terms.call_count, 1)
-        self.assertEqual(sqlite_count_terms.call_args_list[0].args[2], {'bad'})
-        sqlite_fetch_rows.assert_called_once_with('osint.sqlite3', 'alpha', set())
+        sqlite_fetch_rows.assert_called_once_with('osint.sqlite3', 'alpha', {'bad'})
         self.assertEqual(update_watchlist.call_count, 1)
 
         updated_permutations = update_watchlist.call_args_list[0].args[2]
         self.assertEqual(updated_permutations[0]['permutation'], 'bad')
         self.assertEqual(updated_permutations[0]['enabled'], 'OFF')
+        self.assertEqual(updated_permutations[0]['unique_domains'], 2)
+        self.assertEqual(updated_permutations[0]['unique_sources'], 2)
 
         self.assertEqual(sync_osint.call_count, 1)
 
     def test_sync_table_uses_batch_writes(self):
         fake_table = _FakeTable()
         sqlite_results = {
-            'new.com': ('new', 'com', 'https://source/new'),
-            'keep.com': ('keep', 'com', 'https://source/keep'),
+            'new.com': ('new', 'com', ['https://source/new']),
+            'keep.com': ('keep', 'com', ['https://source/keep']),
         }
         stored_items = {
-            'keep.com': 'OSINT#user@example.com#alpha.com#keep.com#',
-            'old.com': 'OSINT#user@example.com#alpha.com#old.com#',
+            'keep.com': {
+                'sk': 'OSINT#user@example.com#alpha.com#keep.com#',
+                'sources': ['https://source/keep'],
+            },
+            'old.com': {
+                'sk': 'OSINT#user@example.com#alpha.com#old.com#',
+                'sources': ['https://source/old'],
+            },
         }
 
         with patch.object(self.search_lambda, '_get_table', return_value=fake_table):
@@ -170,11 +178,65 @@ class SearchLambdaTests(unittest.TestCase):
         self.assertEqual(removed, 1)
         self.assertEqual(len(fake_table.writer.put_items), 1)
         self.assertEqual(fake_table.writer.put_items[0]['result'], 'new.com')
+        self.assertEqual(fake_table.writer.put_items[0]['source'], ['https://source/new'])
         self.assertIn('ttl', fake_table.writer.put_items[0])
         self.assertEqual(len(fake_table.writer.delete_keys), 1)
         self.assertEqual(
             fake_table.writer.delete_keys[0]['sk'],
             'OSINT#user@example.com#alpha.com#old.com#',
+        )
+
+    def test_collect_sqlite_results_merges_multiple_sources_per_domain(self):
+        rows_by_term = {
+            'alpha': [
+                ('shared', 'com', 'https://source/a'),
+                ('shared', 'com', 'https://source/b'),
+            ],
+            'alt': [
+                ('shared', 'com', 'https://source/c'),
+            ],
+        }
+
+        permutations = [
+            {'permutation': 'alt', 'enabled': 'ON', 'unique_domains': 0, 'unique_sources': 0},
+        ]
+
+        with patch.object(self.search_lambda, '_sqlite_fetch_rows', return_value=rows_by_term):
+            sqlite_results = self.search_lambda._collect_sqlite_results('osint.sqlite3', 'alpha', permutations)
+
+        self.assertIn('shared.com', sqlite_results)
+        self.assertEqual(
+            sqlite_results['shared.com'],
+            ('shared', 'com', ['https://source/a', 'https://source/b', 'https://source/c']),
+        )
+
+    def test_sync_table_updates_existing_record_when_new_sources_found(self):
+        fake_table = _FakeTable()
+        sqlite_results = {
+            'keep.com': ('keep', 'com', ['https://source/keep', 'https://source/new']),
+        }
+        stored_items = {
+            'keep.com': {
+                'sk': 'OSINT#user@example.com#alpha.com#keep.com#',
+                'sources': ['https://source/keep'],
+            },
+        }
+
+        with patch.object(self.search_lambda, '_get_table', return_value=fake_table):
+            added, removed = self.search_lambda._sync_table(
+                email='user@example.com',
+                domain='alpha.com',
+                sqlite_results=sqlite_results,
+                stored_items=stored_items,
+                table_name='osint-table',
+            )
+
+        self.assertEqual(added, 0)
+        self.assertEqual(removed, 0)
+        self.assertEqual(len(fake_table.writer.put_items), 1)
+        self.assertEqual(
+            fake_table.writer.put_items[0]['source'],
+            ['https://source/keep', 'https://source/new'],
         )
 
     def test_handler_cleans_up_local_sqlite_copy(self):

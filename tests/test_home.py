@@ -209,8 +209,8 @@ class HomeHandlerTests(unittest.TestCase):
 
         with patch.object(home, '_fetch_user_identity', return_value={'email': 'user@example.com'}), \
             patch.object(home, '_get_domain_permutation_entries', return_value=[
-                {'permutation': 'examp1e', 'enabled': 'ON', 'count': 12},
-                {'permutation': 'exampl3', 'enabled': 'OFF', 'count': 3},
+                {'permutation': 'examp1e', 'enabled': 'ON', 'unique_domains': 12, 'unique_sources': 4},
+                {'permutation': 'exampl3', 'enabled': 'OFF', 'unique_domains': 3, 'unique_sources': 2},
             ]):
             response = home.handle_request(event, None)
 
@@ -218,8 +218,8 @@ class HomeHandlerTests(unittest.TestCase):
         self.assertEqual(response['statusCode'], 200)
         self.assertEqual(payload['permutations'], ['examp1e'])
         self.assertEqual(payload['permutationStates'], [
-            {'permutation': 'examp1e', 'enabled': 'ON', 'count': 12},
-            {'permutation': 'exampl3', 'enabled': 'OFF', 'count': 3},
+            {'permutation': 'examp1e', 'enabled': 'ON', 'unique_domains': 12, 'unique_sources': 4},
+            {'permutation': 'exampl3', 'enabled': 'OFF', 'unique_domains': 3, 'unique_sources': 2},
         ])
 
     def test_post_toggle_domain_permutation_success(self):
@@ -783,8 +783,10 @@ class RenderFormTests(unittest.TestCase):
         self.assertIn('.permutation-action.disable', html)
         self.assertIn('.permutation-count', html)
         self.assertIn('const sortedRows = [...rows].sort((left, right) => {', html)
-        self.assertIn('return rightCount - leftCount;', html)
+        self.assertIn('return rightDomains - leftDomains;', html)
         self.assertIn('return leftPermutation.localeCompare(rightPermutation);', html)
+        self.assertIn('Domains: ', html)
+        self.assertIn('Sources: ', html)
         self.assertIn("action: 'ToggleDomainPermutation'", html)
         self.assertIn('data-permutation-toggle="true"', html)
 
@@ -911,6 +913,66 @@ class UserExtraFieldsTests(unittest.TestCase):
         with patch.object(home, 'LOGOUT_ENDPOINT', 'https://hello.dev.osint.4n6ir.com/logout'):
             html = home.render_form('token', {'email': 'user@example.com', 'region': 'us-east-1'}, ['example.com'], {'example'})
         self.assertIn('window.location.assign("https://hello.dev.osint.4n6ir.com/auth?action=logout")', html)
+
+
+class OsintAttributionTests(unittest.TestCase):
+    def test_extract_osint_source_urls_supports_mixed_separators(self):
+        urls = home._extract_osint_source_urls(  # pyright: ignore[reportPrivateUsage]  # noqa: SLF001
+            {'S': 'https://example.test/list-a|https://example.test/list-b;https://example.test/list-c'}
+        )
+
+        self.assertEqual(
+            urls,
+            [
+                'https://example.test/list-a',
+                'https://example.test/list-b',
+                'https://example.test/list-c',
+            ],
+        )
+
+    def test_partition_suspect_domains_merges_osint_attribution(self):
+        suspect = home._partition_suspect_domains(  # pyright: ignore[reportPrivateUsage]  # noqa: SLF001
+            [
+                {
+                    'domain': 'osint.example.com',
+                    'attribution': [
+                        {'name': 'alpha/list-a', 'url': 'https://github.com/alpha/list-a'},
+                    ],
+                },
+                {
+                    'domain': 'osint.example.com',
+                    'attribution': [
+                        {'name': 'beta/list-b', 'url': 'https://github.com/beta/list-b'},
+                    ],
+                },
+            ],
+            [],
+        )
+
+        self.assertEqual(
+            suspect['openSourceIntelligence'],
+            [
+                {
+                    'domain': 'osint.example.com',
+                    'attribution': [
+                        {'name': 'alpha/list-a', 'url': 'https://github.com/alpha/list-a'},
+                        {'name': 'beta/list-b', 'url': 'https://github.com/beta/list-b'},
+                    ],
+                }
+            ],
+        )
+
+    def test_render_form_includes_osint_attribution_ui(self):
+        html = home.render_form(
+            'token',
+            {'email': 'user@example.com', 'region': 'us-east-1'},
+            ['example.com'],
+            {'example'},
+        )
+
+        self.assertIn('showAttribution: true', html)
+        self.assertIn('.attribution-chip {', html)
+        self.assertIn('function _renderAttribution(item) {', html)
 
 
 class RenderResultTests(unittest.TestCase):

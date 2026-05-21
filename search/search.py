@@ -306,6 +306,81 @@ def _sqlite_group_rows_by_term(rows, terms, exact_match):
     return rows_by_term
 
 
+def _normalize_source_url(value):
+    normalized = str(value or '').strip()
+    if not normalized:
+        return ''
+
+    return normalized
+
+
+def _coerce_source_urls(value):
+    if isinstance(value, list):
+        return [_normalize_source_url(item) for item in value if _normalize_source_url(item)]
+
+    if isinstance(value, tuple):
+        return [_normalize_source_url(item) for item in value if _normalize_source_url(item)]
+
+    normalized = _normalize_source_url(value)
+    return [normalized] if normalized else []
+
+
+def _merge_source_urls(*values):
+    merged = []
+    for value in values:
+        for source_url in _coerce_source_urls(value):
+            if source_url not in merged:
+                merged.append(source_url)
+    return merged
+
+
+def _add_sqlite_result(sqlite_results, rsld, rtld, source_url):
+    fqdn = f'{rsld}.{rtld}'
+    existing_entry = sqlite_results.get(fqdn)
+    if existing_entry is None:
+        sqlite_results[fqdn] = (rsld, rtld, _merge_source_urls(source_url))
+        return
+
+    existing_sld, existing_tld, existing_sources = existing_entry
+    sqlite_results[fqdn] = (
+        existing_sld,
+        existing_tld,
+        _merge_source_urls(existing_sources, source_url),
+    )
+
+
+def _update_permutation_metrics(aggregate_metrics, term, rows):
+    metrics = aggregate_metrics.setdefault(term, {'domains': set(), 'sources': set()})
+    for rsld, rtld, url in rows:
+        metrics['domains'].add(f'{rsld}.{rtld}')
+        normalized_url = _normalize_source_url(url)
+        if normalized_url:
+            metrics['sources'].add(normalized_url)
+
+    return metrics
+
+
+def _extract_dynamodb_source_urls(item):
+    source_attr = item.get('source')
+    if not isinstance(source_attr, dict):
+        return []
+
+    if 'S' in source_attr:
+        return _coerce_source_urls(source_attr.get('S'))
+
+    if 'SS' in source_attr and isinstance(source_attr.get('SS'), list):
+        return _coerce_source_urls(source_attr.get('SS'))
+
+    if 'L' in source_attr and isinstance(source_attr.get('L'), list):
+        values = []
+        for element in source_attr.get('L', []):
+            if isinstance(element, dict) and 'S' in element:
+                values.append(element.get('S'))
+        return _coerce_source_urls(values)
+
+    return []
+
+
 def _sqlite_count_terms(s3_key, sld, enabled_permutations):
     match_mode = 'exact' if len(sld) < 5 else 'contains'
     started = time.perf_counter()
@@ -417,7 +492,7 @@ def _list_table_domains(table_name, email, domain):
     Return items already stored in osint table:
       pk=OSINT# sk begins_with OSINT#<email>#<domain>#
 
-    Returns dict: {result_fqdn: sk}
+    Returns dict: {result_fqdn: {'sk': sk, 'sources': [url, ...]}}
     """
     stored = {}
     try:
@@ -429,7 +504,10 @@ def _list_table_domains(table_name, email, domain):
                 ':pk': {'S': 'OSINT#'},
                 ':prefix': {'S': f'OSINT#{email}#{domain}#'},
             },
-            ProjectionExpression='sk',
+            ProjectionExpression='sk, #source',
+            ExpressionAttributeNames={
+                '#source': 'source',
+            },
         )
         for page in pages:
             for item in page.get('Items', []):
@@ -438,7 +516,12 @@ def _list_table_domains(table_name, email, domain):
                 parts = sk.rstrip('#').split('#')
                 if len(parts) >= 4:
                     result_value = parts[-1]
-                    stored[result_value] = sk
+                    source_urls = _extract_dynamodb_source_urls(item)
+                    existing = stored.get(result_value)
+                    if existing is None:
+                        stored[result_value] = {'sk': sk, 'sources': source_urls}
+                    else:
+                        existing['sources'] = _merge_source_urls(existing.get('sources', []), source_urls)
     except (BotoCoreError, ClientError) as exc:
         LOGGER.exception(
             'list_table_domains failed table=%s email=%s domain=%s error=%s',
@@ -454,8 +537,8 @@ def _sync_table(email, domain, sqlite_results, stored_items, table_name):
     """
     Batch-sync the osint table to reduce request count over the VPC gateway.
 
-    sqlite_results: {fqdn: (sld, tld, source_url)}
-    stored_items: {fqdn: sk}
+    sqlite_results: {fqdn: (sld, tld, [source_urls...])}
+    stored_items: {fqdn: {'sk': sk, 'sources': [url, ...]}}
     """
     table = _get_table(table_name)
     added = 0
@@ -472,9 +555,19 @@ def _sync_table(email, domain, sqlite_results, stored_items, table_name):
 
     try:
         with table.batch_writer() as batch:
-            for fqdn, (result_sld, result_tld, source_url) in sqlite_results.items():
-                if fqdn in stored_items:
-                    continue
+            for fqdn, (result_sld, result_tld, source_urls) in sqlite_results.items():
+                existing_item = stored_items.get(fqdn)
+                merged_source_urls = _merge_source_urls(source_urls)
+
+                if existing_item is not None:
+                    existing_sources = []
+                    if isinstance(existing_item, dict):
+                        existing_sources = _coerce_source_urls(existing_item.get('sources'))
+                    merged_source_urls = _merge_source_urls(existing_sources, merged_source_urls)
+
+                    if merged_source_urls == existing_sources:
+                        continue
+
                 batch.put_item(
                     Item={
                         'pk': 'OSINT#',
@@ -482,11 +575,12 @@ def _sync_table(email, domain, sqlite_results, stored_items, table_name):
                         'email': email,
                         'domain': domain,
                         'result': f'{result_sld}.{result_tld}',
-                        'source': source_url,
+                        'source': merged_source_urls,
                         'ttl': _ttl_epoch_7_days(),
                     }
                 )
-                added += 1
+                if existing_item is None:
+                    added += 1
 
             for fqdn in stored_items:
                 if fqdn in sqlite_results:
@@ -522,7 +616,7 @@ def _collect_sqlite_results(s3_key, sld, permutations):
     """
     Search one SQLite file and return accumulated domain results.
     Does NOT modify permutation state and does NOT apply threshold logic.
-    Returns dict: {fqdn: (sld, tld, url)}
+    Returns dict: {fqdn: (sld, tld, [source_urls...])}
     """
     enabled_terms = {
         p['permutation'] for p in permutations
@@ -531,43 +625,42 @@ def _collect_sqlite_results(s3_key, sld, permutations):
     rows_by_term = _sqlite_fetch_rows(s3_key, sld, enabled_terms)
     sqlite_results = {}
     for (rsld, rtld, url) in rows_by_term.get(sld, []):
-        fqdn = f'{rsld}.{rtld}'
-        sqlite_results[fqdn] = (rsld, rtld, url)
+        _add_sqlite_result(sqlite_results, rsld, rtld, url)
     for p in permutations:
         if p['enabled'] != 'ON':
             continue
         term = p['permutation']
         for (rsld, rtld, url) in rows_by_term.get(term, []):
-            fqdn = f'{rsld}.{rtld}'
-            if fqdn not in sqlite_results:
-                sqlite_results[fqdn] = (rsld, rtld, url)
+            _add_sqlite_result(sqlite_results, rsld, rtld, url)
     return sqlite_results
 
 
-def _apply_threshold_and_fetch(s3_key, sld, permutations, threshold, email, domain, aggregate_counts):
+def _apply_threshold_and_fetch(s3_key, sld, permutations, threshold, email, domain, aggregate_metrics):
     """
-        Count terms in one SQLite file, apply threshold logic, fetch rows.
+        Fetch rows in one SQLite file, apply threshold logic, and compute metrics.
 
-        - Adds per-file counts into aggregate_counts (running sum across files).
-        - Updates permutations[*]['count'] from aggregate_counts.
-        - Disables any enabled permutation whose cumulative count exceeds threshold.
-        - Returns {fqdn: (sld, tld, url)} for the file.
+        - Adds per-file unique domain/source metrics into aggregate_metrics.
+        - Updates permutations[*]['unique_domains'] and ['unique_sources'] from aggregate_metrics.
+        - Disables any enabled permutation whose cumulative unique_domains exceeds threshold.
+        - Returns {fqdn: (sld, tld, [source_urls...])} for the file.
     """
     enabled_terms = {
         p['permutation'] for p in permutations
         if p['enabled'] == 'ON' and p['permutation']
     }
-    file_counts = _sqlite_count_terms(s3_key, sld, enabled_terms)
-    for term, count in file_counts.items():
-        aggregate_counts[term] = int(aggregate_counts.get(term, 0)) + int(count)
+    rows_by_term = _sqlite_fetch_rows(s3_key, sld, enabled_terms)
 
     for p in permutations:
         term = p['permutation']
-        p['count'] = int(aggregate_counts.get(term, 0))
+        metrics = aggregate_metrics.setdefault(term, {'domains': set(), 'sources': set()})
+        if p['enabled'] == 'ON':
+            metrics = _update_permutation_metrics(aggregate_metrics, term, rows_by_term.get(term, []))
+        p['unique_domains'] = int(len(metrics['domains']))
+        p['unique_sources'] = int(len(metrics['sources']))
 
     if threshold > 0:
         threshold_exceeded = any(
-            p['count'] > threshold and p['enabled'] == 'ON'
+            p['unique_domains'] > threshold and p['enabled'] == 'ON'
             for p in permutations
         )
         if threshold_exceeded:
@@ -576,27 +669,18 @@ def _apply_threshold_and_fetch(s3_key, sld, permutations, threshold, email, doma
                 s3_key, email, domain, threshold,
             )
             for p in permutations:
-                if p['count'] > threshold and p['enabled'] == 'ON':
+                if p['unique_domains'] > threshold and p['enabled'] == 'ON':
                     p['enabled'] = 'OFF'
 
-            enabled_terms = {
-                p['permutation'] for p in permutations
-                if p['enabled'] == 'ON' and p['permutation']
-            }
-
-    rows_by_term = _sqlite_fetch_rows(s3_key, sld, enabled_terms)
     sqlite_results = {}
     for (rsld, rtld, url) in rows_by_term.get(sld, []):
-        fqdn = f'{rsld}.{rtld}'
-        sqlite_results[fqdn] = (rsld, rtld, url)
+        _add_sqlite_result(sqlite_results, rsld, rtld, url)
     for p in permutations:
         if p['enabled'] != 'ON':
             continue
         term = p['permutation']
         for (rsld, rtld, url) in rows_by_term.get(term, []):
-            fqdn = f'{rsld}.{rtld}'
-            if fqdn not in sqlite_results:
-                sqlite_results[fqdn] = (rsld, rtld, url)
+            _add_sqlite_result(sqlite_results, rsld, rtld, url)
     return sqlite_results
 
 
@@ -646,7 +730,8 @@ def _process_message(domain, email, subscription, osintsearch):
             {
                 'permutation': str(p.get('permutation', '')).strip().lower(),
                 'enabled': str(p.get('enabled', 'ON')).strip().upper(),
-                'count': 0,
+                'unique_domains': 0,
+                'unique_sources': 0,
             }
             for p in raw_permutations if isinstance(p, dict)
         ]
@@ -660,11 +745,11 @@ def _process_message(domain, email, subscription, osintsearch):
         threshold = _get_user_threshold(email)
         LOGGER.info('threshold_loaded email=%s domain=%s threshold=%d', email, domain, threshold)
 
-        aggregate_counts = {}
+        aggregate_metrics = {}
 
         sqlite_results = _apply_threshold_and_fetch(
             TARGET_SQLITE_KEY, sld, permutations, threshold, email, domain,
-            aggregate_counts,
+            aggregate_metrics,
         )
 
         # Always persist final state + counts.
@@ -700,7 +785,8 @@ def _process_message(domain, email, subscription, osintsearch):
             {
                 'permutation': str(p.get('permutation', '')).strip().lower(),
                 'enabled': str(p.get('enabled', 'ON')).strip().upper(),
-                'count': 0,
+                'unique_domains': 0,
+                'unique_sources': 0,
             }
             for p in raw_permutations if isinstance(p, dict)
         ]
@@ -721,7 +807,7 @@ def _process_message(domain, email, subscription, osintsearch):
             threshold = _get_user_threshold(email)
             LOGGER.info('threshold_loaded email=%s domain=%s threshold=%d', email, domain, threshold)
 
-            aggregate_counts = {}
+            aggregate_metrics = {}
 
             for s3_key in SQLITE_FILES_ORDERED:
                 is_final = (s3_key == SQLITE_FINAL_KEY)
@@ -736,7 +822,7 @@ def _process_message(domain, email, subscription, osintsearch):
                     threshold,
                     email,
                     domain,
-                    aggregate_counts,
+                    aggregate_metrics,
                 )
 
                 target_table = SQLITE_TARGET_TABLE_BY_KEY.get(s3_key, OSINT_TABLE)

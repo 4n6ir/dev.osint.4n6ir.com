@@ -3,6 +3,7 @@ import binascii
 import html
 import json
 import os
+import re
 import time
 from decimal import Decimal
 from urllib.parse import urlsplit, urlunsplit
@@ -356,7 +357,7 @@ def _normalize_permutation_enabled(value):
     return 'OFF' if normalized == 'OFF' else 'ON'
 
 
-def _normalize_permutation_count(value):
+def _normalize_permutation_metric(value):
     if isinstance(value, int):
         return max(0, value)
 
@@ -767,7 +768,8 @@ def _build_watchlist_permutations(sld):
         {
             'permutation': value,
             'enabled': 'ON',
-            'count': 0
+            'unique_domains': 0,
+            'unique_sources': 0,
         }
         for value in values
     ]
@@ -1005,6 +1007,175 @@ def _extract_values(value):
     return []
 
 
+def _normalize_source_url(value):
+    if not isinstance(value, str):
+        return ''
+
+    normalized = value.strip()
+    if not normalized:
+        return ''
+
+    parsed = urlsplit(normalized)
+    if parsed.scheme in ('http', 'https') and parsed.netloc:
+        return normalized
+
+    return ''
+
+
+def _extract_osint_source_urls(value):
+    extracted_urls = []
+
+    def _append_if_new(url_value):
+        normalized_url = _normalize_source_url(url_value)
+        if normalized_url and normalized_url not in extracted_urls:
+            extracted_urls.append(normalized_url)
+
+    for raw_value in _extract_values(value):
+        candidate_value = str(raw_value or '').strip()
+        if not candidate_value:
+            continue
+
+        for token in re.findall(r'https?://[^\s,;|]+', candidate_value):
+            _append_if_new(token)
+
+        for token in re.split(r'[\s,;|]+', candidate_value):
+            _append_if_new(token)
+
+    return extracted_urls
+
+
+def _derive_osint_source_name(source_url):
+    parsed = urlsplit(source_url)
+    host = parsed.netloc.lower().lstrip('www.')
+    path_segments = [segment for segment in parsed.path.split('/') if segment]
+
+    if host in ('github.com', 'raw.githubusercontent.com') and len(path_segments) >= 2:
+        return f'{path_segments[0]}/{path_segments[1]}'
+
+    if host:
+        return host
+
+    return source_url
+
+
+def _normalize_osint_attribution_entries(raw_entries):
+    if not isinstance(raw_entries, list):
+        return []
+
+    normalized_entries = []
+    seen_by_url = set()
+    seen_name_only = set()
+
+    def _append_entry(name_value, url_value=''):
+        normalized_name = str(name_value or '').strip()
+        normalized_url = _normalize_source_url(url_value)
+
+        if not normalized_name and not normalized_url:
+            return
+
+        if not normalized_name and normalized_url:
+            normalized_name = _derive_osint_source_name(normalized_url)
+
+        if normalized_url:
+            if normalized_url in seen_by_url:
+                return
+            seen_by_url.add(normalized_url)
+        else:
+            name_key = normalized_name.lower()
+            if name_key in seen_name_only:
+                return
+            seen_name_only.add(name_key)
+
+        entry = {'name': normalized_name}
+        if normalized_url:
+            entry['url'] = normalized_url
+        normalized_entries.append(entry)
+
+    for raw_entry in raw_entries:
+        if isinstance(raw_entry, str):
+            normalized_url = _normalize_source_url(raw_entry)
+            _append_entry(_derive_osint_source_name(normalized_url) if normalized_url else raw_entry, normalized_url)
+            continue
+
+        if isinstance(raw_entry, dict):
+            raw_url = (
+                raw_entry.get('url')
+                or raw_entry.get('href')
+                or raw_entry.get('link')
+                or ''
+            )
+            raw_name = (
+                raw_entry.get('name')
+                or raw_entry.get('label')
+                or raw_entry.get('source')
+                or raw_url
+                or ''
+            )
+            _append_entry(raw_name, raw_url)
+
+    return normalized_entries
+
+
+def _merge_osint_attribution(existing_entries, incoming_entries):
+    merged_entries = []
+    seen_urls = set()
+    seen_names = set()
+
+    for entry in (existing_entries or []) + (incoming_entries or []):
+        if not isinstance(entry, dict):
+            continue
+
+        name = str(entry.get('name') or '').strip()
+        url = _normalize_source_url(entry.get('url', ''))
+
+        if not name and not url:
+            continue
+        if not name and url:
+            name = _derive_osint_source_name(url)
+
+        if url:
+            if url in seen_urls:
+                continue
+            seen_urls.add(url)
+        else:
+            name_key = name.lower()
+            if name_key in seen_names:
+                continue
+            seen_names.add(name_key)
+
+        merged_entry = {'name': name}
+        if url:
+            merged_entry['url'] = url
+        merged_entries.append(merged_entry)
+
+    return merged_entries
+
+
+def _normalize_osint_domain_entry(item):
+    if isinstance(item, str):
+        normalized_domain = _normalize_domain(item)
+        if not normalized_domain or '.' not in normalized_domain:
+            return {}
+        return {'domain': normalized_domain, 'attribution': []}
+
+    if not isinstance(item, dict):
+        return {}
+
+    normalized_domain = _normalize_domain(
+        item.get('domain')
+        or item.get('result')
+        or item.get('value')
+        or ''
+    )
+    if not normalized_domain or '.' not in normalized_domain:
+        return {}
+
+    return {
+        'domain': normalized_domain,
+        'attribution': _normalize_osint_attribution_entries(item.get('attribution') or item.get('attributions') or []),
+    }
+
+
 def _query_osint_domains(email, domain):
     normalized_email = str(email or '').strip().lower()
     normalized_domain = _normalize_domain(domain)
@@ -1015,7 +1186,7 @@ def _query_osint_domains(email, domain):
     if not table_identifiers:
         table_identifiers = ['osint']
 
-    all_domains = []
+    domains_by_name = {}
     prefix = f'OSINT#{normalized_email}#{normalized_domain}#'
     for table_identifier in table_identifiers:
         query_kwargs = {
@@ -1026,10 +1197,12 @@ def _query_osint_domains(email, domain):
                 ':pk': {'S': 'OSINT#'},
                 ':sk': {'S': prefix},
             },
-            'ProjectionExpression': '#result, #domain, #sk',
+            'ProjectionExpression': '#result, #domain, #source, #url, #sk',
             'ExpressionAttributeNames': {
                 '#result': 'result',
                 '#domain': 'domain',
+                '#source': 'source',
+                '#url': 'url',
                 '#sk': 'sk',
             },
         }
@@ -1039,22 +1212,45 @@ def _query_osint_domains(email, domain):
             for item in response.get('Items', []):
                 result_value = _normalize_domain(item.get('result', {}).get('S', ''))
                 if result_value:
-                    all_domains.append(result_value)
+                    source_urls = _extract_osint_source_urls(item.get('source'))
+                    if not source_urls:
+                        source_urls = _extract_osint_source_urls(item.get('url'))
+
+                    source_entries = [
+                        {'name': _derive_osint_source_name(source_url), 'url': source_url}
+                        for source_url in source_urls
+                    ]
+
+                    existing = domains_by_name.get(result_value)
+                    if existing is None:
+                        domains_by_name[result_value] = {
+                            'domain': result_value,
+                            'attribution': source_entries,
+                        }
+                    else:
+                        existing['attribution'] = _merge_osint_attribution(existing.get('attribution', []), source_entries)
                     continue
 
                 fallback_domain = _normalize_domain(item.get('domain', {}).get('S', ''))
                 if fallback_domain:
-                    all_domains.append(fallback_domain)
+                    if fallback_domain not in domains_by_name:
+                        domains_by_name[fallback_domain] = {
+                            'domain': fallback_domain,
+                            'attribution': [],
+                        }
 
             last_evaluated_key = response.get('LastEvaluatedKey')
             if not last_evaluated_key:
                 break
             query_kwargs['ExclusiveStartKey'] = last_evaluated_key
 
-        if all_domains:
+        if domains_by_name:
             break
 
-    return sorted(set(all_domains))
+    return [
+        domains_by_name[domain_name]
+        for domain_name in sorted(domains_by_name)
+    ]
 
 
 def _query_scoped_domains(table_identifier, email, domain):
@@ -1123,6 +1319,33 @@ def _load_section_domains(email, domain, *env_keys):
 
 
 def _partition_suspect_domains(osint_domains, malware_domains):
+    def _normalize_and_dedupe_osint(domains):
+        domains_by_name = {}
+
+        for raw_domain in domains or []:
+            normalized_entry = _normalize_osint_domain_entry(raw_domain)
+            normalized_domain = normalized_entry.get('domain')
+            if not normalized_domain:
+                continue
+
+            existing_entry = domains_by_name.get(normalized_domain)
+            if existing_entry is None:
+                domains_by_name[normalized_domain] = {
+                    'domain': normalized_domain,
+                    'attribution': normalized_entry.get('attribution', []),
+                }
+                continue
+
+            existing_entry['attribution'] = _merge_osint_attribution(
+                existing_entry.get('attribution', []),
+                normalized_entry.get('attribution', []),
+            )
+
+        return [
+            domains_by_name[domain_name]
+            for domain_name in sorted(domains_by_name)
+        ]
+
     def _normalize_and_dedupe(domains):
         normalized = []
         seen = set()
@@ -1137,7 +1360,7 @@ def _partition_suspect_domains(osint_domains, malware_domains):
 
         return normalized
 
-    normalized_osint = _normalize_and_dedupe(osint_domains)
+    normalized_osint = _normalize_and_dedupe_osint(osint_domains)
     normalized_malware = _normalize_and_dedupe(malware_domains)
 
     return {
@@ -1340,39 +1563,49 @@ def _extract_permutation_entries(item):
     entries_by_value = {}
     ordered_entries = []
 
-    def _upsert_entry(permutation_value, enabled_value='ON', count_value=0):
+    def _upsert_entry(permutation_value, enabled_value='ON', unique_domains_value=0, unique_sources_value=0):
         normalized_permutation = _normalize_permutation_value(permutation_value)
         if not normalized_permutation:
             return
 
         normalized_enabled = _normalize_permutation_enabled(enabled_value)
-        normalized_count = _normalize_permutation_count(count_value)
+        normalized_unique_domains = _normalize_permutation_metric(unique_domains_value)
+        normalized_unique_sources = _normalize_permutation_metric(unique_sources_value)
         existing_entry = entries_by_value.get(normalized_permutation)
         if existing_entry is None:
             entry = {
                 'permutation': normalized_permutation,
                 'enabled': normalized_enabled,
-                'count': normalized_count,
+                'unique_domains': normalized_unique_domains,
+                'unique_sources': normalized_unique_sources,
             }
             entries_by_value[normalized_permutation] = entry
             ordered_entries.append(entry)
             return
 
         existing_entry['enabled'] = normalized_enabled
-        existing_entry['count'] = max(_normalize_permutation_count(existing_entry.get('count', 0)), normalized_count)
+        existing_entry['unique_domains'] = max(
+            _normalize_permutation_metric(existing_entry.get('unique_domains', 0)),
+            normalized_unique_domains,
+        )
+        existing_entry['unique_sources'] = max(
+            _normalize_permutation_metric(existing_entry.get('unique_sources', 0)),
+            normalized_unique_sources,
+        )
 
     for value in item.get('permutations', []):
         if isinstance(value, dict):
             _upsert_entry(
                 value.get('permutation', ''),
                 value.get('enabled', 'ON'),
-                value.get('count', 0),
+                value.get('unique_domains', 0),
+                value.get('unique_sources', 0),
             )
         elif isinstance(value, str):
-            _upsert_entry(value, 'ON', 0)
+            _upsert_entry(value, 'ON', 0, 0)
 
     for legacy_value in _extract_values(item.get('perm')):
-        _upsert_entry(legacy_value, 'ON', 0)
+        _upsert_entry(legacy_value, 'ON', 0, 0)
 
     ordered_entries.sort(key=lambda row: row['permutation'])
     return ordered_entries
@@ -1439,7 +1672,8 @@ def _set_domain_permutation_enabled(domain, email, permutation, enabled):
         {
             'permutation': entry['permutation'],
             'enabled': entry['enabled'],
-            'count': _normalize_permutation_count(entry.get('count', 0)),
+            'unique_domains': _normalize_permutation_metric(entry.get('unique_domains', 0)),
+            'unique_sources': _normalize_permutation_metric(entry.get('unique_sources', 0)),
         }
         for entry in entries
     ]
@@ -1877,6 +2111,31 @@ def _render_form(authorization_header, identity, domains=None, matched_slds=None
             margin-top: 8px;
         }}
 
+        .osint-attribution {{
+            margin-top: 6px;
+            display: flex;
+            flex-wrap: wrap;
+            gap: 6px;
+        }}
+
+        .attribution-chip {{
+            display: inline-flex;
+            align-items: center;
+            padding: 2px 8px;
+            border-radius: 999px;
+            border: 1px solid #bfdbfe;
+            background: #eff6ff;
+            color: #1e3a8a;
+            font-size: 0.72rem;
+            line-height: 1.4;
+            text-decoration: none;
+        }}
+
+        .attribution-chip:hover {{
+            background: #dbeafe;
+            border-color: #93c5fd;
+        }}
+
         .section-header-alert {{
             color: #ff0000;
         }}
@@ -2310,25 +2569,27 @@ def _render_form(authorization_header, identity, domains=None, matched_slds=None
 
             try {{
                 if (activeView.name === 'domain' && activeView.domain) {{
-                    clearDomainViewCaches();
-                    await showDomain(activeView.domain, true);
+                    domainDetailsCache.delete(activeView.domain);
+                    domainPermutationsCache.delete(activeView.domain);
+                    await showDomain(activeView.domain);
                     return;
                 }}
 
                 if (activeView.name === 'permutations' && activeView.domain) {{
-                    clearDomainViewCaches();
-                    await showPermutations(activeView.domain, true);
+                    domainDetailsCache.delete(activeView.domain);
+                    domainPermutationsCache.delete(activeView.domain);
+                    await showPermutations(activeView.domain);
                     return;
                 }}
 
                 if (activeView.name === 'settings') {{
                     clearDomainViewCaches();
-                    await goHome(true);
+                    await goHome();
                     return;
                 }}
 
                 clearDomainViewCaches();
-                await goHome(true);
+                await goHome();
             }} catch (err) {{
                 showRefreshError('Refresh failed. Please try again.');
             }} finally {{
@@ -2405,7 +2666,7 @@ def _render_form(authorization_header, identity, domains=None, matched_slds=None
                     items = terms
                         .map(term => extractSld(term))
                         .filter(term => term)
-                        .map(term => ({{ permutation: term, enabled: 'ON', count: 0 }}));
+                        .map(term => ({{ permutation: term, enabled: 'ON', unique_domains: 0, unique_sources: 0 }}));
                 }}
                 return {{ terms, items }};
             }} catch (err) {{
@@ -2495,7 +2756,127 @@ def _render_form(authorization_header, identity, domains=None, matched_slds=None
         }}
 
         function normalizeDomainKey(value) {{
+            if (value && typeof value === 'object') {{
+                const objectValue =
+                    value.domain ??
+                    value.result ??
+                    value.value ??
+                    value.permutation ??
+                    '';
+                return String(objectValue || '').trim().toLowerCase();
+            }}
+
             return String(value || '').trim().toLowerCase();
+        }}
+
+        function _normalizeAttributionUrl(value) {{
+            const normalizedValue = String(value || '').trim();
+            if (!normalizedValue) {{
+                return '';
+            }}
+
+            if (!/^https?:\\/\\//i.test(normalizedValue)) {{
+                return '';
+            }}
+
+            return normalizedValue;
+        }}
+
+        function _deriveAttributionLabel(url) {{
+            const normalizedUrl = _normalizeAttributionUrl(url);
+            if (!normalizedUrl) {{
+                return '';
+            }}
+
+            try {{
+                const parsed = new URL(normalizedUrl);
+                const hostname = String(parsed.hostname || '').replace(/^www\\./i, '').toLowerCase();
+                const pathParts = String(parsed.pathname || '')
+                    .split('/')
+                    .filter(Boolean);
+
+                if ((hostname === 'github.com' || hostname === 'raw.githubusercontent.com') && pathParts.length >= 2) {{
+                    return pathParts[0] + '/' + pathParts[1];
+                }}
+
+                return hostname || normalizedUrl;
+            }} catch (_err) {{
+                return normalizedUrl;
+            }}
+        }}
+
+        function _getAttributionEntries(item) {{
+            if (!item || typeof item !== 'object') {{
+                return [];
+            }}
+
+            const rawEntries = Array.isArray(item.attribution)
+                ? item.attribution
+                : (Array.isArray(item.attributions) ? item.attributions : []);
+            const normalizedEntries = [];
+            const seenByUrl = new Set();
+            const seenByName = new Set();
+
+            rawEntries.forEach((entry) => {{
+                let rawName = '';
+                let rawUrl = '';
+
+                if (typeof entry === 'string') {{
+                    rawUrl = entry;
+                    rawName = entry;
+                }} else if (entry && typeof entry === 'object') {{
+                    rawUrl = entry.url || entry.href || entry.link || '';
+                    rawName = entry.name || entry.label || entry.source || rawUrl || '';
+                }} else {{
+                    return;
+                }}
+
+                const normalizedUrl = _normalizeAttributionUrl(rawUrl);
+                const normalizedName = String(rawName || '').trim() || _deriveAttributionLabel(normalizedUrl);
+                if (!normalizedName && !normalizedUrl) {{
+                    return;
+                }}
+
+                if (normalizedUrl) {{
+                    const urlKey = normalizedUrl.toLowerCase();
+                    if (seenByUrl.has(urlKey)) {{
+                        return;
+                    }}
+                    seenByUrl.add(urlKey);
+                }} else {{
+                    const nameKey = normalizedName.toLowerCase();
+                    if (seenByName.has(nameKey)) {{
+                        return;
+                    }}
+                    seenByName.add(nameKey);
+                }}
+
+                normalizedEntries.push({{
+                    name: normalizedName,
+                    url: normalizedUrl,
+                }});
+            }});
+
+            return normalizedEntries;
+        }}
+
+        function _renderAttribution(item) {{
+            const entries = _getAttributionEntries(item);
+            if (entries.length === 0) {{
+                return '';
+            }}
+
+            const chips = entries.map((entry) => {{
+                const safeName = escapeHtml(entry.name || 'source');
+                if (entry.url) {{
+                    const safeUrl = escapeHtml(entry.url);
+                    return '<a class="attribution-chip" href="' + safeUrl + '" target="_blank" rel="noopener noreferrer nofollow">' + safeName + '</a>';
+                }}
+
+                return '<span class="attribution-chip">' + safeName + '</span>';
+            }}).join('');
+
+            return '<div class="osint-attribution">' + chips + '</div>';
         }}
 
         function extractSld(value) {{
@@ -2659,26 +3040,31 @@ def _render_form(authorization_header, identity, domains=None, matched_slds=None
             return text;
         }}
 
-        function renderNumberedList(items, emphasize = false, matchSld = '', permutationTerms = []) {{
+        function renderNumberedList(items, emphasize = false, matchSld = '', permutationTerms = [], options = {{}}) {{
             if (!Array.isArray(items) || items.length === 0) {{
                 return '<ul><li>Empty!</li></ul>';
             }}
 
+            const showAttribution = Boolean(options.showAttribution);
+
             const rows = items
                 .map(item => {{
-                    const hasExactMatch = containsSldMatch(item, matchSld);
-                    const hasPermutationMatch = containsPermutationMatch(item, permutationTerms);
+                    const normalizedItem = normalizeDomainKey(item);
+                    const hasExactMatch = containsSldMatch(normalizedItem, matchSld);
+                    const hasPermutationMatch = containsPermutationMatch(normalizedItem, permutationTerms);
                     const highlightItem = emphasize && (hasExactMatch || hasPermutationMatch);
+                    const attributionMarkup = showAttribution ? _renderAttribution(item) : '';
+
                     if (!highlightItem) {{
-                        return '<li>' + escapeHtml(item) + '</li>';
+                        return '<li>' + escapeHtml(normalizedItem) + attributionMarkup + '</li>';
                     }}
 
                     if (hasExactMatch) {{
                         // Priority findings: highlight only the matched SLD substring in red.
-                        return '<li>' + highlightDomainSubstrings(item, [matchSld], []) + '</li>';
+                        return '<li>' + highlightDomainSubstrings(normalizedItem, [matchSld], []) + attributionMarkup + '</li>';
                     }}
 
-                    return '<li>' + highlightDomainSubstrings(item, [], permutationTerms) + '</li>';
+                    return '<li>' + highlightDomainSubstrings(normalizedItem, [], permutationTerms) + attributionMarkup + '</li>';
                 }})
                 .join('');
             return '<ol>' + rows + '</ol>';
@@ -2739,7 +3125,7 @@ def _render_form(authorization_header, identity, domains=None, matched_slds=None
 
             return '<details class="section-toggle">' +
                 '<summary>' + styledHeader + '</summary>' +
-                renderNumberedList(safeItems, emphasizeRows, matchSld, permutationTerms) +
+                renderNumberedList(safeItems, emphasizeRows, matchSld, permutationTerms, options) +
                 '</details>';
         }}
 
@@ -2811,7 +3197,7 @@ def _render_form(authorization_header, identity, domains=None, matched_slds=None
                 '</div>' +
                 '<div class="domain-sections">' +
                 '<h3>Suspect Domains</h3>' +
-                renderCollapsibleList('Open Source Intelligence', safeSections.suspect?.openSourceIntelligence || [], {{ emphasizeRows: true, alertIfPositive: true, matchSld: selectedSld, permutationTerms }}) +
+                renderCollapsibleList('Open Source Intelligence', safeSections.suspect?.openSourceIntelligence || [], {{ emphasizeRows: true, alertIfPositive: true, matchSld: selectedSld, permutationTerms, showAttribution: true }}) +
                 ((hasDomainsMonitor || hasMonitorRows)
                     ? renderCollapsibleList('Domains Monitor Subscription', safeSections.suspect?.domainsMonitorSubscription || [], {{ emphasizeRows: true, alertIfPositive: true, matchSld: selectedSld, permutationTerms }})
                     : '') +
@@ -2834,10 +3220,16 @@ def _render_form(authorization_header, identity, domains=None, matched_slds=None
             const selectedSld = extractSld(domain);
             const rows = Array.isArray(permutations) ? permutations : [];
             const sortedRows = [...rows].sort((left, right) => {{
-                const leftCount = _normalizePermutationCount(left?.count);
-                const rightCount = _normalizePermutationCount(right?.count);
-                if (leftCount !== rightCount) {{
-                    return rightCount - leftCount;
+                const leftDomains = _normalizePermutationMetric(left?.unique_domains);
+                const rightDomains = _normalizePermutationMetric(right?.unique_domains);
+                if (leftDomains !== rightDomains) {{
+                    return rightDomains - leftDomains;
+                }}
+
+                const leftSources = _normalizePermutationMetric(left?.unique_sources);
+                const rightSources = _normalizePermutationMetric(right?.unique_sources);
+                if (leftSources !== rightSources) {{
+                    return rightSources - leftSources;
                 }}
 
                 const leftPermutation = normalizeDomainKey(left?.permutation);
@@ -2849,7 +3241,8 @@ def _render_form(authorization_header, identity, domains=None, matched_slds=None
                 ? '<ul class="permutation-list">' + sortedRows.map((row) => {{
                     const rawPermutation = normalizeDomainKey(row?.permutation);
                     const isEnabled = _normalizePermutationEnabled(row?.enabled);
-                    const itemCount = _normalizePermutationCount(row?.count);
+                    const uniqueDomains = _normalizePermutationMetric(row?.unique_domains);
+                    const uniqueSources = _normalizePermutationMetric(row?.unique_sources);
                     const statusClass = isEnabled === 'ON' ? 'on' : 'off';
                     const statusLabel = isEnabled === 'ON' ? 'ON' : 'OFF';
                     const actionLabel = isEnabled === 'ON' ? 'Disable' : 'Enable';
@@ -2866,7 +3259,8 @@ def _render_form(authorization_header, identity, domains=None, matched_slds=None
                         '<span class="permutation-value">' + highlightDomainSubstrings(rawPermutation, [selectedSld], []) + '</span>' +
                         '<div class="permutation-meta">' +
                         '<span class="permutation-state ' + statusClass + '">' + statusLabel + '</span>' +
-                        '<span class="permutation-count">Count: ' + String(itemCount) + '</span>' +
+                        '<span class="permutation-count">Domains: ' + String(uniqueDomains) + '</span>' +
+                        '<span class="permutation-count">Sources: ' + String(uniqueSources) + '</span>' +
                         '</div>' +
                         '</div>' +
                         '<button data-permutation-toggle="true" class="permutation-action ' + actionClass + '" type="button" onclick="' + clickHandler + '">' + actionLabel + '</button>' +
@@ -2898,7 +3292,7 @@ def _render_form(authorization_header, identity, domains=None, matched_slds=None
                 return String(value || '').trim().toUpperCase() === 'OFF' ? 'OFF' : 'ON';
             }}
 
-            function _normalizePermutationCount(value) {{
+            function _normalizePermutationMetric(value) {{
                 const parsed = Number.parseInt(String(value ?? '').trim(), 10);
                 if (!Number.isFinite(parsed) || parsed < 0) {{
                     return 0;
@@ -2952,7 +3346,7 @@ def _render_form(authorization_header, identity, domains=None, matched_slds=None
                 : terms
                     .map(term => extractSld(term))
                     .filter(term => term)
-                    .map(term => ({{ permutation: term, enabled: 'ON', count: 0 }}));
+                    .map(term => ({{ permutation: term, enabled: 'ON', unique_domains: 0, unique_sources: 0 }}));
 
             renderPermutationsView(domain, renderItems);
         }}
