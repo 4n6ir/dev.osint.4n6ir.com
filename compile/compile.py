@@ -4,6 +4,8 @@ import os
 import shutil
 import tempfile
 from collections import defaultdict
+from datetime import datetime, timedelta, timezone
+from typing import Iterable
 
 import boto3  # pyright: ignore[reportMissingImports]
 from botocore.exceptions import ClientError  # pyright: ignore[reportMissingImports]
@@ -11,6 +13,8 @@ from botocore.exceptions import ClientError  # pyright: ignore[reportMissingImpo
 
 S3_CLIENT = boto3.client('s3')
 CHUNK_LINE_LIMIT = int(os.getenv('CHUNK_LINE_LIMIT', '200000'))
+LOOKBACK_HOURS = int(os.getenv('COMPILE_LOOKBACK_HOURS', '24'))
+MAX_FILES_PER_SOURCE = int(os.getenv('COMPILE_MAX_FILES_PER_SOURCE', '24'))
 LOGGER = logging.getLogger(__name__)
 
 
@@ -34,18 +38,59 @@ def _log_tmp_usage(tmpdir: str, label: str) -> None:
 	)
 
 
-def _list_domain_keys(bucket_name: str) -> list[str]:
-	keys: list[str] = []
-	paginator = S3_CLIENT.get_paginator('list_objects_v2')
+def _source_from_key(key: str) -> str:
+	return key.split('/', 1)[0] if '/' in key else 'root'
 
+
+def _select_recent_keys_per_source(
+	objects: Iterable[dict],
+	now: datetime,
+	lookback_hours: int,
+	max_files_per_source: int,
+) -> list[str]:
+	cutoff = now - timedelta(hours=lookback_hours)
+	grouped_objects: dict[str, list[tuple[datetime, str]]] = defaultdict(list)
+
+	for obj in objects:
+		key = obj.get('Key', '')
+		if not key or key.endswith('/'):
+			continue
+
+		modified = obj.get('LastModified')
+		if not isinstance(modified, datetime):
+			continue
+		if modified.tzinfo is None:
+			modified = modified.replace(tzinfo=timezone.utc)
+
+		if modified < cutoff:
+			continue
+
+		source = _source_from_key(key)
+		grouped_objects[source].append((modified, key))
+
+	selected_keys: list[str] = []
+	for source in sorted(grouped_objects):
+		entries = grouped_objects[source]
+		entries.sort(key=lambda item: (item[0], item[1]), reverse=True)
+		selected_keys.extend(key for _, key in entries[:max_files_per_source])
+
+	return selected_keys
+
+
+def _iter_bucket_objects(bucket_name: str):
+	paginator = S3_CLIENT.get_paginator('list_objects_v2')
 	for page in paginator.paginate(Bucket=bucket_name):
 		for obj in page.get('Contents', []):
-			key = obj.get('Key', '')
-			if not key or key.endswith('/'):
-				continue
-			keys.append(key)
+			yield obj
 
-	return keys
+
+def _list_domain_keys(bucket_name: str) -> list[str]:
+	return _select_recent_keys_per_source(
+		_iter_bucket_objects(bucket_name),
+		now=datetime.now(timezone.utc),
+		lookback_hours=LOOKBACK_HOURS,
+		max_files_per_source=MAX_FILES_PER_SOURCE,
+	)
 
 
 def _flush_chunk(lines: set[str], chunks_dir: str, prefix: str, index: int) -> str:
@@ -123,9 +168,13 @@ def _count_lines(path: str) -> int:
 def _build_grouped_keys(keys: list[str]) -> dict[str, list[str]]:
 	grouped_keys: dict[str, list[str]] = defaultdict(list)
 	for key in keys:
-		source = key.split('/', 1)[0] if '/' in key else 'root'
+		source = _source_from_key(key)
 		grouped_keys[source].append(key)
 	return grouped_keys
+
+
+def _count_selected_per_source(grouped_keys: dict[str, list[str]]) -> dict[str, int]:
+	return {source: len(source_keys) for source, source_keys in sorted(grouped_keys.items())}
 
 
 def _stage_source(bucket_name: str, source: str, source_keys: list[str], tmpdir: str) -> tuple[str, int, int]:
@@ -212,14 +261,20 @@ def handler(event, context):
 	download_bucket = os.environ.get('S3_DOWNLOAD_BUCKET', '')
 	keys: list[str] = []
 	grouped_keys: dict[str, list[str]] = {}
+	selected_per_source: dict[str, int] = {}
 	count_before = 0
 	total_missing_keys_skipped = 0
 
 	try:
 		keys = _list_domain_keys(domains_bucket)
-		print(f'Files found in domains bucket: {len(keys)}')
+		print(
+			f'Files selected in domains bucket: {len(keys)} '
+			f'(lookback_hours={LOOKBACK_HOURS}, max_files_per_source={MAX_FILES_PER_SOURCE})'
+		)
 
 		grouped_keys = _build_grouped_keys(keys)
+		selected_per_source = _count_selected_per_source(grouped_keys)
+		print(f'Selected files per source: {json.dumps(selected_per_source, sort_keys=True)}')
 
 		with tempfile.TemporaryDirectory(dir='/tmp') as tmpdir:
 			_log_tmp_usage(tmpdir, 'start')
@@ -277,6 +332,7 @@ def handler(event, context):
 		'body': json.dumps(
 			{
 				'files_processed': len(keys),
+				'selected_per_source': selected_per_source,
 				'missing_keys_skipped': total_missing_keys_skipped,
 				'count_before': count_before,
 				'count_after': count_after,

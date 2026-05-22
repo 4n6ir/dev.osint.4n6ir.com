@@ -76,7 +76,7 @@ class OsintS3(Stack):
                 removal_policy=RemovalPolicy.DESTROY,
                 auto_delete_objects=True,
                 enforce_ssl=True,
-                versioned=(namespace == 'sqlite'),
+                versioned=False,
             )
 
             bucket.add_lifecycle_rule(
