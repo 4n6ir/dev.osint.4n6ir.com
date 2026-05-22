@@ -324,8 +324,9 @@ def _debug_metrics_snapshot(email, domain, s3_key, sqlite_results, permutations)
         return
 
     domains_with_multi_sources = sum(
-        1 for _fqdn, (_rsld, _rtld, source_urls) in sqlite_results.items()
-        if len(_coerce_source_urls(source_urls)) > 1
+        1
+        for _fqdn, result_entry in sqlite_results.items()
+        if len(_coerce_source_urls(result_entry.get('sources', []))) > 1
     )
     permutation_snapshot = [
         {
@@ -367,6 +368,39 @@ def _merge_source_urls(*values):
     return merged
 
 
+def _coerce_permutations(value):
+    if isinstance(value, list):
+        normalized = []
+        for item in value:
+            term = str(item or '').strip().lower()
+            if term and term not in normalized:
+                normalized.append(term)
+        return normalized
+
+    if isinstance(value, tuple):
+        return _coerce_permutations(list(value))
+
+    term = str(value or '').strip().lower()
+    return [term] if term else []
+
+
+def _merge_permutations(*values):
+    merged = []
+    for value in values:
+        for term in _coerce_permutations(value):
+            if term not in merged:
+                merged.append(term)
+    return merged
+
+
+def _result_contains_sld(result_sld, search_sld):
+    normalized_result = str(result_sld or '').strip().lower().rstrip('.')
+    normalized_search = str(search_sld or '').strip().lower().rstrip('.')
+    if not normalized_result or not normalized_search:
+        return False
+    return normalized_search in normalized_result
+
+
 def _normalize_result_domain_parts(rsld, rtld):
     normalized_sld = str(rsld or '').strip().lower().rstrip('.')
     normalized_tld = str(rtld or '').strip().lower().strip('.')
@@ -398,22 +432,41 @@ def _sld_matches_permutation(sld_value, permutation_value):
     return normalized_permutation in sld_tokens
 
 
-def _add_sqlite_result(sqlite_results, rsld, rtld, source_url):
+def _add_sqlite_result(sqlite_results, rsld, rtld, source_url, matched_term='', search_sld=''):
     normalized_sld, normalized_tld, fqdn = _normalize_result_domain_parts(rsld, rtld)
     if not fqdn:
         return
 
     existing_entry = sqlite_results.get(fqdn)
+    # Record the query term that caused SQLite to return this row.  SQLite's
+    # query is the authority; we do not re-filter here so that permutation
+    # attribution is always faithful to what was actually searched.
+    matched_permutations = _coerce_permutations(matched_term) if matched_term else []
+    sld_found = 'YES' if _result_contains_sld(normalized_sld, search_sld) else 'NO'
+
     if existing_entry is None:
-        sqlite_results[fqdn] = (normalized_sld, normalized_tld, _merge_source_urls(source_url))
+        sqlite_results[fqdn] = {
+            'sld': normalized_sld,
+            'tld': normalized_tld,
+            'sources': _merge_source_urls(source_url),
+            'matched_permutations': matched_permutations,
+            'sld_found': sld_found,
+        }
         return
 
-    _, _, existing_sources = existing_entry
-    sqlite_results[fqdn] = (
-        normalized_sld,
-        normalized_tld,
-        _merge_source_urls(existing_sources, source_url),
-    )
+    sqlite_results[fqdn] = {
+        'sld': normalized_sld,
+        'tld': normalized_tld,
+        'sources': _merge_source_urls(existing_entry.get('sources', []), source_url),
+        'matched_permutations': _merge_permutations(
+            existing_entry.get('matched_permutations', []),
+            matched_permutations,
+        ),
+        'sld_found': 'YES' if (
+            str(existing_entry.get('sld_found', 'NO')).strip().upper() == 'YES'
+            or sld_found == 'YES'
+        ) else 'NO',
+    }
 
 
 def _update_permutation_metrics(aggregate_metrics, term, rows):
@@ -437,13 +490,12 @@ def _update_permutation_metrics_from_results(aggregate_metrics, term, sqlite_res
     if not normalized_term:
         return metrics
 
-    for fqdn, (rsld, _rtld, source_urls) in sqlite_results.items():
-        normalized_sld = str(rsld or '').strip().lower()
-        if not _sld_matches_permutation(normalized_sld, normalized_term):
+    for fqdn, result_entry in sqlite_results.items():
+        if normalized_term not in _coerce_permutations(result_entry.get('matched_permutations', [])):
             continue
 
         metrics['domains'].add(fqdn)
-        for normalized_url in _coerce_source_urls(source_urls):
+        for normalized_url in _coerce_source_urls(result_entry.get('sources', [])):
             metrics['sources'].add(normalized_url)
 
     return metrics
@@ -453,20 +505,41 @@ def _build_post_sync_table_results(sqlite_results, stored_items):
     """
     Build expected post-sync table state for results retained in this run.
 
-    Output shape: {fqdn: (sld, tld, [source_urls...])}
+    Output shape:
+    {
+      fqdn: {
+        'sld': sld,
+        'tld': tld,
+        'sources': [source_urls...],
+        'matched_permutations': [permutation_terms...],
+        'sld_found': 'YES'|'NO',
+      }
+    }
     """
     post_sync_results = {}
-    for fqdn, (result_sld, result_tld, source_urls) in sqlite_results.items():
+    for fqdn, result_entry in sqlite_results.items():
         existing_sources = []
+        existing_permutations = []
+        existing_sld_found = 'NO'
         existing_item = stored_items.get(fqdn)
         if isinstance(existing_item, dict):
             existing_sources = _coerce_source_urls(existing_item.get('sources'))
+            existing_permutations = _coerce_permutations(existing_item.get('matched_permutations'))
+            existing_sld_found = str(existing_item.get('sld_found', 'NO')).strip().upper()
 
-        post_sync_results[fqdn] = (
-            result_sld,
-            result_tld,
-            _merge_source_urls(existing_sources, source_urls),
-        )
+        post_sync_results[fqdn] = {
+            'sld': str(result_entry.get('sld', '')).strip().lower(),
+            'tld': str(result_entry.get('tld', '')).strip().lower(),
+            'sources': _merge_source_urls(existing_sources, result_entry.get('sources', [])),
+            'matched_permutations': _merge_permutations(
+                existing_permutations,
+                result_entry.get('matched_permutations', []),
+            ),
+            'sld_found': 'YES' if (
+                existing_sld_found == 'YES'
+                or str(result_entry.get('sld_found', 'NO')).strip().upper() == 'YES'
+            ) else 'NO',
+        }
 
     return post_sync_results
 
@@ -487,36 +560,56 @@ def _update_permutation_metrics_from_table_results(
     aggregate_metrics,
     permutations,
     table_results,
-    term_match_domains=None,
 ):
     """
     Update cumulative permutation metrics from post-sync table results.
 
-    When term_match_domains is provided, only FQDNs that were matched for each
-    permutation term by the current SQLite query are eligible to count.
+    Uses persisted per-domain permutation matches as the source of truth.
     """
     for permutation_entry in permutations:
         term = str(permutation_entry.get('permutation', '')).strip().lower()
         metrics = aggregate_metrics.setdefault(term, {'domains': set(), 'sources': set()})
-        allowed_fqdns = None
-        if isinstance(term_match_domains, dict):
-            allowed_fqdns = term_match_domains.get(term, set())
-
         if term:
-            for fqdn, (result_sld, _result_tld, source_urls) in table_results.items():
-                if allowed_fqdns is not None and fqdn not in allowed_fqdns:
-                    continue
-
-                normalized_sld = str(result_sld or '').strip().lower()
-                if not _sld_matches_permutation(normalized_sld, term):
+            for fqdn, result_entry in table_results.items():
+                matched_permutations = _coerce_permutations(result_entry.get('matched_permutations', []))
+                if term not in matched_permutations:
                     continue
 
                 metrics['domains'].add(fqdn)
-                for normalized_url in _coerce_source_urls(source_urls):
+                for normalized_url in _coerce_source_urls(result_entry.get('sources', [])):
                     metrics['sources'].add(normalized_url)
 
         permutation_entry['unique_domains'] = int(len(metrics['domains']))
         permutation_entry['unique_sources'] = int(len(metrics['sources']))
+
+
+def _refresh_permutation_counts_from_tables(email, domain, permutations, table_names):
+    aggregate_table_metrics = {}
+    ordered_tables = []
+    for table_name in table_names:
+        if table_name and table_name not in ordered_tables:
+            ordered_tables.append(table_name)
+
+    for table_name in ordered_tables:
+        stored_items = _list_table_domains(table_name, email, domain)
+        table_results = {}
+        for fqdn, stored_item in stored_items.items():
+            result_sld, result_tld, _normalized_fqdn = _normalize_result_domain_parts(fqdn, '')
+            if not result_sld or not result_tld:
+                continue
+            table_results[fqdn] = {
+                'sld': result_sld,
+                'tld': result_tld,
+                'sources': _coerce_source_urls(stored_item.get('sources', [])),
+                'matched_permutations': _coerce_permutations(stored_item.get('matched_permutations', [])),
+                'sld_found': 'YES' if str(stored_item.get('sld_found', 'NO')).strip().upper() == 'YES' else 'NO',
+            }
+
+        _update_permutation_metrics_from_table_results(
+            aggregate_table_metrics,
+            permutations,
+            table_results,
+        )
 
 
 def _extract_dynamodb_source_urls(item):
@@ -538,6 +631,35 @@ def _extract_dynamodb_source_urls(item):
         return _coerce_source_urls(values)
 
     return []
+
+
+def _extract_dynamodb_permutations(item):
+    permutation_attr = item.get('permutations')
+    if not isinstance(permutation_attr, dict):
+        return []
+
+    if 'S' in permutation_attr:
+        return _coerce_permutations(permutation_attr.get('S'))
+
+    if 'SS' in permutation_attr and isinstance(permutation_attr.get('SS'), list):
+        return _coerce_permutations(permutation_attr.get('SS'))
+
+    if 'L' in permutation_attr and isinstance(permutation_attr.get('L'), list):
+        values = []
+        for element in permutation_attr.get('L', []):
+            if isinstance(element, dict) and 'S' in element:
+                values.append(element.get('S'))
+        return _coerce_permutations(values)
+
+    return []
+
+
+def _extract_dynamodb_sld_found(item):
+    sld_found_attr = item.get('sldfound')
+    if isinstance(sld_found_attr, dict) and 'S' in sld_found_attr:
+        value = str(sld_found_attr.get('S', '')).strip().upper()
+        return 'YES' if value == 'YES' else 'NO'
+    return 'NO'
 
 
 def _sqlite_count_terms(s3_key, sld, enabled_permutations):
@@ -651,7 +773,15 @@ def _list_table_domains(table_name, email, domain):
     Return items already stored in osint table:
       pk=OSINT# sk begins_with OSINT#<email>#<domain>#
 
-    Returns dict: {result_fqdn: {'sk': sk, 'sources': [url, ...]}}
+        Returns dict:
+        {
+            result_fqdn: {
+                'sk': sk,
+                'sources': [url, ...],
+                'matched_permutations': [term, ...],
+                'sld_found': 'YES'|'NO',
+            }
+        }
     """
     stored = {}
     try:
@@ -663,9 +793,11 @@ def _list_table_domains(table_name, email, domain):
                 ':pk': {'S': 'OSINT#'},
                 ':prefix': {'S': f'OSINT#{email}#{domain}#'},
             },
-            ProjectionExpression='sk, #source',
+            ProjectionExpression='sk, #source, #permutations, #sldfound',
             ExpressionAttributeNames={
                 '#source': 'source',
+                '#permutations': 'permutations',
+                '#sldfound': 'sldfound',
             },
         )
         for page in pages:
@@ -676,11 +808,26 @@ def _list_table_domains(table_name, email, domain):
                 if len(parts) >= 4:
                     result_value = parts[-1]
                     source_urls = _extract_dynamodb_source_urls(item)
+                    matched_permutations = _extract_dynamodb_permutations(item)
+                    sld_found = _extract_dynamodb_sld_found(item)
                     existing = stored.get(result_value)
                     if existing is None:
-                        stored[result_value] = {'sk': sk, 'sources': source_urls}
+                        stored[result_value] = {
+                            'sk': sk,
+                            'sources': source_urls,
+                            'matched_permutations': matched_permutations,
+                            'sld_found': sld_found,
+                        }
                     else:
                         existing['sources'] = _merge_source_urls(existing.get('sources', []), source_urls)
+                        existing['matched_permutations'] = _merge_permutations(
+                            existing.get('matched_permutations', []),
+                            matched_permutations,
+                        )
+                        existing['sld_found'] = 'YES' if (
+                            str(existing.get('sld_found', 'NO')).strip().upper() == 'YES'
+                            or sld_found == 'YES'
+                        ) else 'NO'
     except (BotoCoreError, ClientError) as exc:
         LOGGER.exception(
             'list_table_domains failed table=%s email=%s domain=%s error=%s',
@@ -696,8 +843,17 @@ def _sync_table(email, domain, sqlite_results, stored_items, table_name):
     """
     Batch-sync the osint table to reduce request count over the VPC gateway.
 
-    sqlite_results: {fqdn: (sld, tld, [source_urls...])}
-    stored_items: {fqdn: {'sk': sk, 'sources': [url, ...]}}
+        sqlite_results:
+        {
+            fqdn: {
+                'sld': sld,
+                'tld': tld,
+                'sources': [url, ...],
+                'matched_permutations': [term, ...],
+                'sld_found': 'YES'|'NO',
+            }
+        }
+        stored_items: {fqdn: {'sk': sk, 'sources': [url, ...], ...}}
     """
     table = _get_table(table_name)
     added = 0
@@ -714,17 +870,36 @@ def _sync_table(email, domain, sqlite_results, stored_items, table_name):
 
     try:
         with table.batch_writer() as batch:
-            for fqdn, (result_sld, result_tld, source_urls) in sqlite_results.items():
+            for fqdn, result_entry in sqlite_results.items():
+                result_sld = str(result_entry.get('sld', '')).strip().lower()
+                result_tld = str(result_entry.get('tld', '')).strip().lower()
+                source_urls = _coerce_source_urls(result_entry.get('sources', []))
+                matched_permutations = _coerce_permutations(result_entry.get('matched_permutations', []))
+                sld_found = 'YES' if str(result_entry.get('sld_found', 'NO')).strip().upper() == 'YES' else 'NO'
+
                 existing_item = stored_items.get(fqdn)
                 merged_source_urls = _merge_source_urls(source_urls)
+                merged_permutations = _merge_permutations(matched_permutations)
+                merged_sld_found = sld_found
 
                 if existing_item is not None:
                     existing_sources = []
+                    existing_permutations = []
+                    existing_sld_found = 'NO'
                     if isinstance(existing_item, dict):
                         existing_sources = _coerce_source_urls(existing_item.get('sources'))
-                    merged_source_urls = _merge_source_urls(existing_sources, merged_source_urls)
+                        existing_permutations = _coerce_permutations(existing_item.get('matched_permutations'))
+                        existing_sld_found = str(existing_item.get('sld_found', 'NO')).strip().upper()
 
-                    if merged_source_urls == existing_sources:
+                    merged_source_urls = _merge_source_urls(existing_sources, merged_source_urls)
+                    merged_permutations = _merge_permutations(existing_permutations, merged_permutations)
+                    merged_sld_found = 'YES' if (existing_sld_found == 'YES' or merged_sld_found == 'YES') else 'NO'
+
+                    if (
+                        merged_source_urls == existing_sources
+                        and merged_permutations == existing_permutations
+                        and merged_sld_found == existing_sld_found
+                    ):
                         continue
 
                 batch.put_item(
@@ -735,6 +910,8 @@ def _sync_table(email, domain, sqlite_results, stored_items, table_name):
                         'domain': domain,
                         'result': f'{result_sld}.{result_tld}',
                         'source': merged_source_urls,
+                        'permutations': merged_permutations,
+                        'sldfound': merged_sld_found,
                         'ttl': _ttl_epoch_7_days(),
                     }
                 )
@@ -775,7 +952,7 @@ def _collect_sqlite_results(s3_key, sld, permutations):
     """
     Search one SQLite file and return accumulated domain results.
     Does NOT modify permutation state and does NOT apply threshold logic.
-    Returns dict: {fqdn: (sld, tld, [source_urls...])}
+    Returns dict keyed by FQDN with result metadata used for table sync.
     """
     enabled_terms = {
         p['permutation'] for p in permutations
@@ -784,13 +961,13 @@ def _collect_sqlite_results(s3_key, sld, permutations):
     rows_by_term = _sqlite_fetch_rows(s3_key, sld, enabled_terms)
     sqlite_results = {}
     for (rsld, rtld, url) in rows_by_term.get(sld, []):
-        _add_sqlite_result(sqlite_results, rsld, rtld, url)
+        _add_sqlite_result(sqlite_results, rsld, rtld, url, search_sld=sld)
     for p in permutations:
         if p['enabled'] != 'ON':
             continue
         term = p['permutation']
         for (rsld, rtld, url) in rows_by_term.get(term, []):
-            _add_sqlite_result(sqlite_results, rsld, rtld, url)
+            _add_sqlite_result(sqlite_results, rsld, rtld, url, matched_term=term, search_sld=sld)
     return sqlite_results
 
 
@@ -802,7 +979,6 @@ def _apply_threshold_and_fetch(
     email,
     domain,
     aggregate_metrics,
-    term_match_domains=None,
 ):
     """
         Fetch rows in one SQLite file, apply threshold logic, and compute metrics.
@@ -810,54 +986,79 @@ def _apply_threshold_and_fetch(
         - Adds per-file unique domain/source metrics into aggregate_metrics.
         - Updates permutations[*]['unique_domains'] and ['unique_sources'] from aggregate_metrics.
         - Disables any enabled permutation whose cumulative unique_domains exceeds threshold.
+        - Re-runs the SQLite query after any auto-disable so persisted results
+          include only currently enabled permutations.
         - Returns {fqdn: (sld, tld, [source_urls...])} for the file.
     """
-    enabled_terms = {
-        p['permutation'] for p in permutations
-        if p['enabled'] == 'ON' and p['permutation']
-    }
-    # Snapshot terms used for this file query. If threshold turns a permutation
-    # OFF, it should only affect subsequent files/runs, not visibility of rows
-    # that were already fetched for the current file.
-    queried_terms = set(enabled_terms)
-    rows_by_term = _sqlite_fetch_rows(s3_key, sld, enabled_terms)
-    file_term_match_domains = _collect_term_match_domains(rows_by_term, queried_terms)
-    if term_match_domains is not None:
-        term_match_domains.clear()
-        term_match_domains.update(file_term_match_domains)
+    while True:
+        enabled_terms = {
+            p['permutation'] for p in permutations
+            if p['enabled'] == 'ON' and p['permutation']
+        }
 
-    sqlite_results = {}
-    for (rsld, rtld, url) in rows_by_term.get(sld, []):
-        _add_sqlite_result(sqlite_results, rsld, rtld, url)
-    for term in queried_terms:
-        for (rsld, rtld, url) in rows_by_term.get(term, []):
-            _add_sqlite_result(sqlite_results, rsld, rtld, url)
+        queried_terms = set(enabled_terms)
+        rows_by_term = _sqlite_fetch_rows(s3_key, sld, enabled_terms)
 
-    for p in permutations:
-        term = p['permutation']
-        metrics = aggregate_metrics.setdefault(term, {'domains': set(), 'sources': set()})
-        if term in queried_terms:
-            metrics = _update_permutation_metrics_from_results(aggregate_metrics, term, sqlite_results)
-        p['unique_domains'] = int(len(metrics['domains']))
-        p['unique_sources'] = int(len(metrics['sources']))
+        sqlite_results = {}
+        for (rsld, rtld, url) in rows_by_term.get(sld, []):
+            _add_sqlite_result(sqlite_results, rsld, rtld, url, search_sld=sld)
+        for term in queried_terms:
+            for (rsld, rtld, url) in rows_by_term.get(term, []):
+                _add_sqlite_result(
+                    sqlite_results,
+                    rsld,
+                    rtld,
+                    url,
+                    matched_term=term,
+                    search_sld=sld,
+                )
 
-    if threshold > 0:
-        threshold_exceeded = any(
-            p['unique_domains'] > threshold and p['enabled'] == 'ON'
-            for p in permutations
-        )
-        if threshold_exceeded:
-            LOGGER.info(
-                'threshold_exceeded s3_key=%s email=%s domain=%s threshold=%d',
-                s3_key, email, domain, threshold,
-            )
-            for p in permutations:
-                if p['unique_domains'] > threshold and p['enabled'] == 'ON':
-                    p['enabled'] = 'OFF'
+        preview_metrics = {}
+        for p in permutations:
+            term = p['permutation']
+            existing_metrics = aggregate_metrics.setdefault(term, {'domains': set(), 'sources': set()})
+            next_metrics = {
+                'domains': set(existing_metrics['domains']),
+                'sources': set(existing_metrics['sources']),
+            }
 
-    _debug_metrics_snapshot(email, domain, s3_key, sqlite_results, permutations)
+            if term in queried_terms:
+                for fqdn, result_entry in sqlite_results.items():
+                    if term not in _coerce_permutations(result_entry.get('matched_permutations', [])):
+                        continue
+                    next_metrics['domains'].add(fqdn)
+                    for normalized_url in _coerce_source_urls(result_entry.get('sources', [])):
+                        next_metrics['sources'].add(normalized_url)
 
-    return sqlite_results
+            preview_metrics[term] = next_metrics
+            p['unique_domains'] = int(len(next_metrics['domains']))
+            p['unique_sources'] = int(len(next_metrics['sources']))
+
+        if threshold > 0:
+            exceeded_terms = [
+                p['permutation']
+                for p in permutations
+                if p['enabled'] == 'ON' and p['unique_domains'] > threshold
+            ]
+            if exceeded_terms:
+                LOGGER.info(
+                    'threshold_exceeded s3_key=%s email=%s domain=%s threshold=%d terms=%s',
+                    s3_key,
+                    email,
+                    domain,
+                    threshold,
+                    exceeded_terms,
+                )
+                for p in permutations:
+                    if p['enabled'] == 'ON' and p['permutation'] in exceeded_terms:
+                        p['enabled'] = 'OFF'
+                continue
+
+        for term, term_metrics in preview_metrics.items():
+            aggregate_metrics[term] = term_metrics
+
+        _debug_metrics_snapshot(email, domain, s3_key, sqlite_results, permutations)
+        return sqlite_results
 
 
 def _process_message(domain, email, subscription, osintsearch):
@@ -923,11 +1124,9 @@ def _process_message(domain, email, subscription, osintsearch):
 
         aggregate_metrics = {}
 
-        file_term_match_domains = {}
         sqlite_results = _apply_threshold_and_fetch(
             TARGET_SQLITE_KEY, sld, permutations, threshold, email, domain,
             aggregate_metrics,
-            term_match_domains=file_term_match_domains,
         )
 
         stored_items = _list_table_domains(OSINT_TABLE, email, domain)
@@ -939,14 +1138,12 @@ def _process_message(domain, email, subscription, osintsearch):
             OSINT_TABLE,
         )
 
-        # Persist counts from post-sync table state (source of truth).
-        aggregate_table_metrics = {}
-        post_sync_results = _build_post_sync_table_results(sqlite_results, stored_items)
-        _update_permutation_metrics_from_table_results(
-            aggregate_table_metrics,
+        # Persist counts from DynamoDB query source of truth.
+        _refresh_permutation_counts_from_tables(
+            email,
+            domain,
             permutations,
-            post_sync_results,
-            term_match_domains=file_term_match_domains,
+            [OSINT_TABLE],
         )
         _update_watchlist_permutations(email, domain, permutations)
 
@@ -994,15 +1191,12 @@ def _process_message(domain, email, subscription, osintsearch):
             LOGGER.info('threshold_loaded email=%s domain=%s threshold=%d', email, domain, threshold)
 
             aggregate_metrics = {}
-            aggregate_table_metrics = {}
-
             for s3_key in SQLITE_FILES_ORDERED:
                 is_final = (s3_key == SQLITE_FINAL_KEY)
                 LOGGER.info(
                     'subscription_search_file email=%s domain=%s s3_key=%s is_final=%s',
                     email, domain, s3_key, is_final,
                 )
-                file_term_match_domains = {}
                 file_results = _apply_threshold_and_fetch(
                     s3_key,
                     sld,
@@ -1011,7 +1205,6 @@ def _process_message(domain, email, subscription, osintsearch):
                     email,
                     domain,
                     aggregate_metrics,
-                    term_match_domains=file_term_match_domains,
                 )
 
                 target_table = SQLITE_TARGET_TABLE_BY_KEY.get(s3_key, OSINT_TABLE)
@@ -1027,18 +1220,15 @@ def _process_message(domain, email, subscription, osintsearch):
                 total_removed += removed_count
                 files_synced += 1
 
-                # Recompute persisted permutation counts from post-sync table data.
-                post_sync_results = _build_post_sync_table_results(file_results, stored_items)
-                _update_permutation_metrics_from_table_results(
-                    aggregate_table_metrics,
-                    permutations,
-                    post_sync_results,
-                    term_match_domains=file_term_match_domains,
-                )
-
                 if is_final:
                     # Final file: write complete permutation state + counts
-                    # derived from table-backed source of truth.
+                    # derived from DynamoDB queries across searched tables.
+                    _refresh_permutation_counts_from_tables(
+                        email,
+                        domain,
+                        permutations,
+                        [SQLITE_TARGET_TABLE_BY_KEY.get(k, OSINT_TABLE) for k in SQLITE_FILES_ORDERED],
+                    )
                     _update_watchlist_permutations(email, domain, permutations)
 
                 # Free disk space before downloading the next file.

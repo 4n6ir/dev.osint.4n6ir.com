@@ -137,19 +137,21 @@ class SearchLambdaTests(unittest.TestCase):
                 patch.object(self.search_lambda, '_sync_table', return_value=(1, 0)) as sync_osint:
             self.search_lambda._process_message('alpha.com', 'user@example.com', 'NO', 'YES')
 
-        sqlite_fetch_rows.assert_called_once_with('osint.sqlite3', 'alpha', {'bad'})
+        self.assertEqual(sqlite_fetch_rows.call_count, 2)
+        self.assertEqual(sqlite_fetch_rows.call_args_list[0].args, ('osint.sqlite3', 'alpha', {'bad'}))
+        self.assertEqual(sqlite_fetch_rows.call_args_list[1].args, ('osint.sqlite3', 'alpha', set()))
         self.assertEqual(update_watchlist.call_count, 1)
 
         updated_permutations = update_watchlist.call_args_list[0].args[2]
         self.assertEqual(updated_permutations[0]['permutation'], 'bad')
         self.assertEqual(updated_permutations[0]['enabled'], 'OFF')
-        self.assertEqual(updated_permutations[0]['unique_domains'], 2)
-        self.assertEqual(updated_permutations[0]['unique_sources'], 2)
+        self.assertEqual(updated_permutations[0]['unique_domains'], 0)
+        self.assertEqual(updated_permutations[0]['unique_sources'], 0)
 
         self.assertEqual(sync_osint.call_count, 1)
         synced_results = sync_osint.call_args_list[0].args[2]
-        self.assertIn('bad-1.com', synced_results)
-        self.assertIn('bad-2.com', synced_results)
+        self.assertNotIn('bad-1.com', synced_results)
+        self.assertNotIn('bad-2.com', synced_results)
 
     def test_invalid_sqlite_rows_are_excluded_from_metrics_and_results(self):
         permutations = [
@@ -181,6 +183,8 @@ class SearchLambdaTests(unittest.TestCase):
         self.assertNotIn('.com', sqlite_results)
         self.assertEqual(permutations[0]['unique_domains'], 1)
         self.assertEqual(permutations[0]['unique_sources'], 1)
+        self.assertEqual(sqlite_results['bad-valid.com']['matched_permutations'], ['bad'])
+        self.assertEqual(sqlite_results['bad-valid.com']['sld_found'], 'NO')
 
     def test_metrics_match_normalized_result_set_sources(self):
         permutations = [
@@ -210,9 +214,10 @@ class SearchLambdaTests(unittest.TestCase):
 
         self.assertIn('x-lukah-1.com', sqlite_results)
         self.assertEqual(
-            sqlite_results['x-lukah-1.com'][2],
+            sqlite_results['x-lukah-1.com']['sources'],
             ['https://source/a', 'https://source/b'],
         )
+        self.assertEqual(sqlite_results['x-lukah-1.com']['matched_permutations'], ['lukah'])
         self.assertEqual(permutations[0]['unique_domains'], 2)
         self.assertEqual(permutations[0]['unique_sources'], 2)
 
@@ -243,9 +248,10 @@ class SearchLambdaTests(unittest.TestCase):
         self.assertIn('lukach.io', sqlite_results)
         self.assertIn('x-lukah-1.com', sqlite_results)
         self.assertEqual(
-            sqlite_results['x-lukah-1.com'][2],
+            sqlite_results['x-lukah-1.com']['sources'],
             ['https://source/a', 'https://source/b'],
         )
+        self.assertEqual(sqlite_results['lukach.io']['sld_found'], 'YES')
 
     def test_non_osint_file_updates_metrics_when_searched(self):
         permutations = [
@@ -277,7 +283,12 @@ class SearchLambdaTests(unittest.TestCase):
         self.assertEqual(permutations[0]['unique_domains'], 3)
         self.assertEqual(permutations[0]['unique_sources'], 3)
 
-    def test_permutation_metrics_do_not_count_partial_substrings(self):
+    def test_permutation_attribution_uses_sqlite_query_term(self):
+        # 'lukac' is a query term; SQLite (LIKE '%lukac%') returns 'lukach.io'
+        # because 'lukac' is a substring.  The matched_permutations on the
+        # result must record 'lukac' — the query IS the authority.  Counts
+        # reflect exactly what SQLite returned, which may trigger threshold
+        # auto-disable if the permutation is too broad.
         permutations = [
             {'permutation': 'lukac', 'enabled': 'ON', 'unique_domains': 0, 'unique_sources': 0},
             {'permutation': 'lukah', 'enabled': 'ON', 'unique_domains': 0, 'unique_sources': 0},
@@ -294,7 +305,7 @@ class SearchLambdaTests(unittest.TestCase):
         }
 
         with patch.object(self.search_lambda, '_sqlite_fetch_rows', return_value=rows_by_term):
-            _ = self.search_lambda._apply_threshold_and_fetch(
+            results = self.search_lambda._apply_threshold_and_fetch(
                 'osint.sqlite3',
                 'lukach',
                 permutations,
@@ -305,25 +316,44 @@ class SearchLambdaTests(unittest.TestCase):
             )
 
         by_term = {entry['permutation']: entry for entry in permutations}
-        self.assertEqual(by_term['lukac']['unique_domains'], 0)
-        self.assertEqual(by_term['lukac']['unique_sources'], 0)
+        # 'lukac' found 'lukach.io' via SQLite — must be recorded and counted.
+        self.assertEqual(by_term['lukac']['unique_domains'], 1)
+        self.assertEqual(by_term['lukac']['unique_sources'], 1)
+        self.assertIn('lukac', results.get('lukach.io', {}).get('matched_permutations', []))
+        # 'lukah' found 'x-lukah-1.com' — also recorded and counted.
         self.assertEqual(by_term['lukah']['unique_domains'], 1)
         self.assertEqual(by_term['lukah']['unique_sources'], 1)
 
     def test_sync_table_uses_batch_writes(self):
         fake_table = _FakeTable()
         sqlite_results = {
-            'new.com': ('new', 'com', ['https://source/new']),
-            'keep.com': ('keep', 'com', ['https://source/keep']),
+            'new.com': {
+                'sld': 'new',
+                'tld': 'com',
+                'sources': ['https://source/new'],
+                'matched_permutations': ['newperm'],
+                'sld_found': 'YES',
+            },
+            'keep.com': {
+                'sld': 'keep',
+                'tld': 'com',
+                'sources': ['https://source/keep'],
+                'matched_permutations': ['keepperm'],
+                'sld_found': 'NO',
+            },
         }
         stored_items = {
             'keep.com': {
                 'sk': 'OSINT#user@example.com#alpha.com#keep.com#',
                 'sources': ['https://source/keep'],
+                'matched_permutations': ['keepperm'],
+                'sld_found': 'NO',
             },
             'old.com': {
                 'sk': 'OSINT#user@example.com#alpha.com#old.com#',
                 'sources': ['https://source/old'],
+                'matched_permutations': ['oldperm'],
+                'sld_found': 'YES',
             },
         }
 
@@ -341,6 +371,8 @@ class SearchLambdaTests(unittest.TestCase):
         self.assertEqual(len(fake_table.writer.put_items), 1)
         self.assertEqual(fake_table.writer.put_items[0]['result'], 'new.com')
         self.assertEqual(fake_table.writer.put_items[0]['source'], ['https://source/new'])
+        self.assertEqual(fake_table.writer.put_items[0]['permutations'], ['newperm'])
+        self.assertEqual(fake_table.writer.put_items[0]['sldfound'], 'YES')
         self.assertIn('ttl', fake_table.writer.put_items[0])
         self.assertEqual(len(fake_table.writer.delete_keys), 1)
         self.assertEqual(
@@ -354,13 +386,13 @@ class SearchLambdaTests(unittest.TestCase):
                 ('shared', 'com', 'https://source/a'),
                 ('shared', 'com', 'https://source/b'),
             ],
-            'alt': [
+            'shared': [
                 ('shared', 'com', 'https://source/c'),
             ],
         }
 
         permutations = [
-            {'permutation': 'alt', 'enabled': 'ON', 'unique_domains': 0, 'unique_sources': 0},
+            {'permutation': 'shared', 'enabled': 'ON', 'unique_domains': 0, 'unique_sources': 0},
         ]
 
         with patch.object(self.search_lambda, '_sqlite_fetch_rows', return_value=rows_by_term):
@@ -369,18 +401,32 @@ class SearchLambdaTests(unittest.TestCase):
         self.assertIn('shared.com', sqlite_results)
         self.assertEqual(
             sqlite_results['shared.com'],
-            ('shared', 'com', ['https://source/a', 'https://source/b', 'https://source/c']),
+            {
+                'sld': 'shared',
+                'tld': 'com',
+                'sources': ['https://source/a', 'https://source/b', 'https://source/c'],
+                'matched_permutations': ['shared'],
+                'sld_found': 'NO',
+            },
         )
 
     def test_sync_table_updates_existing_record_when_new_sources_found(self):
         fake_table = _FakeTable()
         sqlite_results = {
-            'keep.com': ('keep', 'com', ['https://source/keep', 'https://source/new']),
+            'keep.com': {
+                'sld': 'keep',
+                'tld': 'com',
+                'sources': ['https://source/keep', 'https://source/new'],
+                'matched_permutations': ['keepperm', 'newperm'],
+                'sld_found': 'YES',
+            },
         }
         stored_items = {
             'keep.com': {
                 'sk': 'OSINT#user@example.com#alpha.com#keep.com#',
                 'sources': ['https://source/keep'],
+                'matched_permutations': ['keepperm'],
+                'sld_found': 'NO',
             },
         }
 
@@ -400,6 +446,11 @@ class SearchLambdaTests(unittest.TestCase):
             fake_table.writer.put_items[0]['source'],
             ['https://source/keep', 'https://source/new'],
         )
+        self.assertEqual(
+            fake_table.writer.put_items[0]['permutations'],
+            ['keepperm', 'newperm'],
+        )
+        self.assertEqual(fake_table.writer.put_items[0]['sldfound'], 'YES')
 
     def test_handler_cleans_up_local_sqlite_copy(self):
         event = {

@@ -1607,7 +1607,10 @@ def _extract_permutation_entries(item):
     for legacy_value in _extract_values(item.get('perm')):
         _upsert_entry(legacy_value, 'ON', 0, 0)
 
-    ordered_entries.sort(key=lambda row: row['permutation'])
+    ordered_entries.sort(key=lambda row: (
+        0 if str(row.get('enabled', 'ON')).strip().upper() == 'OFF' else 1,
+        row['permutation'],
+    ))
     return ordered_entries
 
 
@@ -3217,6 +3220,12 @@ def _render_form(authorization_header, identity, domains=None, matched_slds=None
             const selectedSld = extractSld(domain);
             const rows = Array.isArray(permutations) ? permutations : [];
             const sortedRows = [...rows].sort((left, right) => {{
+                const leftOff = _normalizePermutationEnabled(left?.enabled) === 'OFF' ? 0 : 1;
+                const rightOff = _normalizePermutationEnabled(right?.enabled) === 'OFF' ? 0 : 1;
+                if (leftOff !== rightOff) {{
+                    return leftOff - rightOff;
+                }}
+
                 const leftDomains = _normalizePermutationMetric(left?.unique_domains);
                 const rightDomains = _normalizePermutationMetric(right?.unique_domains);
                 if (leftDomains !== rightDomains) {{
