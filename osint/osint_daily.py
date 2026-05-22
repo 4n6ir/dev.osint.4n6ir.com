@@ -2,12 +2,13 @@ from aws_cdk import (
     Duration,
     RemovalPolicy,
     Stack,
+    aws_dynamodb as _dynamodb,
     aws_events as _events,
     aws_events_targets as _targets,
     aws_iam as _iam,
     aws_lambda as _lambda,
     aws_logs as _logs,
-    aws_s3 as _s3,
+    aws_sqs as _sqs,
 )
 
 from constructs import Construct
@@ -15,19 +16,16 @@ from constructs import Construct
 
 class OsintDaily(Stack):
 
-    def __init__(self, scope: Construct, construct_id: str, **kwargs) -> None:
+    def __init__(
+        self,
+        scope: Construct,
+        construct_id: str,
+        search_queue: _sqs.IQueue,
+        users_table: _dynamodb.ITableV2,
+        watchlist_table: _dynamodb.ITableV2,
+        **kwargs,
+    ) -> None:
         super().__init__(scope, construct_id, **kwargs)
-
-        account = Stack.of(self).account
-        region = Stack.of(self).region
-
-        sqlite_bucket_name = f'osint-sqlite-{region}-{account}'
-
-        sqlite_bucket = _s3.Bucket.from_bucket_name(
-            self,
-            'sqlitebucket',
-            bucket_name=sqlite_bucket_name,
-        )
 
         role = _iam.Role(
             self,
@@ -41,7 +39,9 @@ class OsintDaily(Stack):
             )
         )
 
-        sqlite_bucket.grant_read_write(role)
+        search_queue.grant_send_messages(role)
+        users_table.grant_read_data(role)
+        watchlist_table.grant_read_data(role)
 
         daily = _lambda.Function(
             self,
@@ -51,8 +51,10 @@ class OsintDaily(Stack):
             code=_lambda.Code.from_asset('daily'),
             handler='daily.handler',
             environment=dict(
-                S3_SQLITE_BUCKET_NAME=sqlite_bucket_name,
-                TARGET_SQLITE_KEY='osint.sqlite3',
+                USERS_TABLE=users_table.table_name,
+                WATCHLIST_TABLE=watchlist_table.table_name,
+                SEARCH_SQS_URL=search_queue.queue_url,
+                USER_SPONSOR_INDEX='Sponsor-SK-index',
             ),
             timeout=Duration.seconds(900),
             memory_size=256,

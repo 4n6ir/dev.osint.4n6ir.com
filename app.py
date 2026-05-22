@@ -219,6 +219,9 @@ download_stack.add_dependency(s3_stack)
 
 daily_stack = OsintDaily(
     app, 'OsintDaily',
+    search_queue = insert_stack.search_queue,
+    users_table = db_stack.users,
+    watchlist_table = db_stack.watchlist,
     env = cdk.Environment(
         account = os.getenv('CDK_DEFAULT_ACCOUNT'),
         region = Config.IDP_REGION
@@ -229,10 +232,15 @@ daily_stack = OsintDaily(
 )
 
 daily_stack.add_dependency(s3_stack)
+daily_stack.add_dependency(db_stack)
+daily_stack.add_dependency(insert_stack)
 
 create_stack = OsintCreate(
     app, 'OsintCreate',
     create_queue = s3_stack.create_queue,
+    search_queue = insert_stack.search_queue,
+    users_table = db_stack.users,
+    watchlist_table = db_stack.watchlist,
     env = cdk.Environment(
         account = os.getenv('CDK_DEFAULT_ACCOUNT'),
         region = Config.IDP_REGION
@@ -243,6 +251,8 @@ create_stack = OsintCreate(
 )
 
 create_stack.add_dependency(s3_stack)
+create_stack.add_dependency(db_stack)
+create_stack.add_dependency(insert_stack)
 
 compile_stack = OsintCompile(
     app, 'OsintCompile',
