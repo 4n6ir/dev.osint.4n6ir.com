@@ -31,9 +31,10 @@ class _FakeDigestTable:
     def __init__(self, items):
         self.items = items
         self.batch = _FakeBatchWriter()
+        self.last_query_kwargs = None
 
     def query(self, **kwargs):
-        del kwargs
+        self.last_query_kwargs = kwargs
         return {'Items': self.items}
 
     def batch_writer(self):
@@ -83,6 +84,20 @@ class DigestLambdaTests(unittest.TestCase):
         self.assertIn('Expired Domains', payload['body'])
         self.assertIn('Suspect Domains', payload['body'])
         self.assertEqual(len(table.batch.deleted), 3)
+        self.assertEqual(
+            table.last_query_kwargs.get('ProjectionExpression'),
+            '#pk, #sk, #email, #domain, #tbl',
+        )
+        self.assertEqual(
+            table.last_query_kwargs.get('ExpressionAttributeNames'),
+            {
+                '#pk': 'pk',
+                '#sk': 'sk',
+                '#email': 'email',
+                '#domain': 'domain',
+                '#tbl': 'tbl',
+            },
+        )
 
 
 if __name__ == '__main__':

@@ -14,10 +14,12 @@ DYNAMODB = boto3.resource('dynamodb')
 SQS = boto3.client('sqs')
 
 
-def _query_all(table, key_expr, projection=None):
+def _query_all(table, key_expr, projection=None, expression_names=None):
     kwargs = {'KeyConditionExpression': key_expr}
     if projection:
         kwargs['ProjectionExpression'] = projection
+    if expression_names:
+        kwargs['ExpressionAttributeNames'] = expression_names
 
     response = table.query(**kwargs)
     items = response.get('Items', [])
@@ -61,6 +63,13 @@ def handler(_event, _context):
         digest_table,
         Key('pk').eq('OSINT#'),
         projection='#pk, #sk, #email, #domain, #tbl',
+        expression_names={
+            '#pk': 'pk',
+            '#sk': 'sk',
+            '#email': 'email',
+            '#domain': 'domain',
+            '#tbl': 'tbl',
+        },
     )
 
     emails = sorted(
