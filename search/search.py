@@ -65,6 +65,10 @@ SQLITE_TARGET_TABLE_BY_KEY = {
     'monthlyremove.sqlite3': MONTHLYREMOVE_TABLE,
     'monthlyupdate.sqlite3': MONTHLYUPDATE_TABLE,
 }
+ALL_SEARCH_TARGET_TABLES = [
+    SQLITE_TARGET_TABLE_BY_KEY.get(s3_key, OSINT_TABLE)
+    for s3_key in SQLITE_FILES_ORDERED
+]
 
 # Legacy single-file constants kept for backward-compat with env override.
 TARGET_SQLITE_KEY = os.environ.get('TARGET_SQLITE_KEY', 'osint.sqlite3')
@@ -597,6 +601,7 @@ def _refresh_permutation_counts_from_tables(email, domain, permutations, table_n
             result_sld, result_tld, _normalized_fqdn = _normalize_result_domain_parts(fqdn, '')
             if not result_sld or not result_tld:
                 continue
+
             table_results[fqdn] = {
                 'sld': result_sld,
                 'tld': result_tld,
@@ -1066,8 +1071,9 @@ def _process_message(domain, email, subscription, osintsearch):
 
     Behaviour matrix
     ----------------
-    osintsearch=YES  subscription=NO  → original single-file path (osint.sqlite3).
-                                        Threshold applied, watchlist counts updated.
+    osintsearch=YES  subscription=NO  → single-file path (osint.sqlite3).
+                                        Threshold applied.
+                                        Watchlist counts refreshed from all tables.
     osintsearch=YES  subscription=YES → all 8 SQLite files searched in order.
                                         Threshold + auto-disable logic applied using
                                         cumulative counts across files;
@@ -1075,9 +1081,8 @@ def _process_message(domain, email, subscription, osintsearch):
                                         forward across files.  Watchlist counts written
                                         only after the final file (monthlyupdate.sqlite3).
     osintsearch=NO   subscription=YES → files 1-7 searched (osint.sqlite3 skipped).
-                                        No threshold checking, no watchlist permutation
-                                        updates.  Results accumulated and osint table
-                                        synced once at the end.
+                                        No threshold checking. Watchlist counts refreshed
+                                        from all tables after file sync completes.
     anything else                     → skipped.
     """
 
@@ -1138,12 +1143,13 @@ def _process_message(domain, email, subscription, osintsearch):
             OSINT_TABLE,
         )
 
-        # Persist counts from DynamoDB query source of truth.
+        # Persist counts from DynamoDB query source of truth across all
+        # searched output tables, not just osint.
         _refresh_permutation_counts_from_tables(
             email,
             domain,
             permutations,
-            [OSINT_TABLE],
+            ALL_SEARCH_TARGET_TABLES,
         )
         _update_watchlist_permutations(email, domain, permutations)
 
@@ -1222,12 +1228,12 @@ def _process_message(domain, email, subscription, osintsearch):
 
                 if is_final:
                     # Final file: write complete permutation state + counts
-                    # derived from DynamoDB queries across searched tables.
+                    # derived from DynamoDB queries across all target tables.
                     _refresh_permutation_counts_from_tables(
                         email,
                         domain,
                         permutations,
-                        [SQLITE_TARGET_TABLE_BY_KEY.get(k, OSINT_TABLE) for k in SQLITE_FILES_ORDERED],
+                        ALL_SEARCH_TARGET_TABLES,
                     )
                     _update_watchlist_permutations(email, domain, permutations)
 
@@ -1236,7 +1242,8 @@ def _process_message(domain, email, subscription, osintsearch):
 
         else:
             # Case C: subscription=YES, osintsearch=NO — skip osint.sqlite3,
-            # no threshold, no watchlist updates.
+            # no threshold. Refresh watchlist permutation counts from all tables
+            # after subscription table sync completes.
             for s3_key in SQLITE_FILES_ORDERED[1:]:
                 LOGGER.info(
                     'subscription_search_file email=%s domain=%s s3_key=%s',
@@ -1259,6 +1266,14 @@ def _process_message(domain, email, subscription, osintsearch):
 
                 # Free disk space before downloading the next file.
                 _sqlite_delete_one(s3_key)
+
+            _refresh_permutation_counts_from_tables(
+                email,
+                domain,
+                permutations,
+                ALL_SEARCH_TARGET_TABLES,
+            )
+            _update_watchlist_permutations(email, domain, permutations)
 
         LOGGER.info(
             'process_message_done email=%s domain=%s files_synced=%d added=%d removed=%d',

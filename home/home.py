@@ -2373,8 +2373,20 @@ def _render_form(authorization_header, identity, domains=None, matched_slds=None
                     In Domain View, select the permutations count to review detected variations. Use <b>Enable</b> or <b>Disable</b> to control each permutation.
                 </li>
                 <li>
+                    <span>How to read results</span>
+                    Matched domains are signals for review, not automatic proof of malicious activity.
+                </li>
+                <li>
+                    <span>Data freshness</span>
+                    Feeds refresh throughout the day, so very recent changes may take time to appear.
+                </li>
+                <li>
                     <span>Quick controls</span>
                     Use <b>?</b> for help, <b>↺</b> to refresh data, and <b>X</b> to log off.
+                </li>
+                <li>
+                    <span>Session and support</span>
+                    Inactive sessions may require sign-in again. If data or access looks wrong, contact your sponsor or administrator.
                 </li>
             </ol>
             <div style="text-align:center">
@@ -3770,8 +3782,20 @@ def _render_result(message, success=False, authorization_header='', operation='s
                     From Domain View, open permutations to review variations and toggle each one on or off.
                 </li>
                 <li>
+                    <span>How to read results</span>
+                    Matched domains are indicators for investigation, not automatic confirmation of malicious activity.
+                </li>
+                <li>
+                    <span>Data freshness</span>
+                    Data updates during the day, so recent registrations and feed changes may appear with short delay.
+                </li>
+                <li>
                     <span>Quick controls</span>
                     Use <b>?</b> for help, <b>↺</b> to refresh data, and <b>X</b> to log off.
+                </li>
+                <li>
+                    <span>Session and support</span>
+                    Inactive sessions may time out and require sign-in again. Contact your sponsor or administrator if access or data appears incorrect.
                 </li>
             </ol>
             <div style="text-align:center">

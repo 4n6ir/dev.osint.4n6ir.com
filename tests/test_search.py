@@ -133,6 +133,7 @@ class SearchLambdaTests(unittest.TestCase):
                 patch.object(self.search_lambda, '_get_user_threshold', return_value=1), \
                 patch.object(self.search_lambda, '_sqlite_fetch_rows', return_value=final_rows) as sqlite_fetch_rows, \
                 patch.object(self.search_lambda, '_update_watchlist_permutations') as update_watchlist, \
+            patch.object(self.search_lambda, '_refresh_permutation_counts_from_tables') as refresh_counts, \
                 patch.object(self.search_lambda, '_list_table_domains', return_value={}), \
                 patch.object(self.search_lambda, '_sync_table', return_value=(1, 0)) as sync_osint:
             self.search_lambda._process_message('alpha.com', 'user@example.com', 'NO', 'YES')
@@ -141,6 +142,20 @@ class SearchLambdaTests(unittest.TestCase):
         self.assertEqual(sqlite_fetch_rows.call_args_list[0].args, ('osint.sqlite3', 'alpha', {'bad'}))
         self.assertEqual(sqlite_fetch_rows.call_args_list[1].args, ('osint.sqlite3', 'alpha', set()))
         self.assertEqual(update_watchlist.call_count, 1)
+        self.assertEqual(refresh_counts.call_count, 1)
+        self.assertEqual(
+            refresh_counts.call_args.args[3],
+            [
+                os.environ['OSINT_TABLE'],
+                os.environ['MALWARE_TABLE'],
+                os.environ['DAILYREMOVE_TABLE'],
+                os.environ['DAILYUPDATE_TABLE'],
+                os.environ['WEEKLYREMOVE_TABLE'],
+                os.environ['WEEKLYUPDATE_TABLE'],
+                os.environ['MONTHLYREMOVE_TABLE'],
+                os.environ['MONTHLYUPDATE_TABLE'],
+            ],
+        )
 
         updated_permutations = update_watchlist.call_args_list[0].args[2]
         self.assertEqual(updated_permutations[0]['permutation'], 'bad')
@@ -489,6 +504,123 @@ class SearchLambdaTests(unittest.TestCase):
             'monthlyupdate.sqlite3': os.environ['MONTHLYUPDATE_TABLE'],
         }
         self.assertEqual(self.search_lambda.SQLITE_TARGET_TABLE_BY_KEY, expected_mapping)
+
+    def test_subscription_only_refreshes_watchlist_counts_from_all_tables(self):
+        watchlist_item = {
+            'sld': 'alpha',
+            'permutations': [
+                {'permutation': 'bad', 'enabled': 'ON', 'unique_domains': 0, 'unique_sources': 0},
+            ],
+        }
+
+        with patch.object(self.search_lambda, '_get_watchlist_item', return_value=watchlist_item), \
+                patch.object(self.search_lambda, '_collect_sqlite_results', return_value={}) as collect_results, \
+                patch.object(self.search_lambda, '_list_table_domains', return_value={}), \
+                patch.object(self.search_lambda, '_sync_table', return_value=(0, 0)) as sync_table, \
+                patch.object(self.search_lambda, '_refresh_permutation_counts_from_tables') as refresh_counts, \
+                patch.object(self.search_lambda, '_update_watchlist_permutations') as update_watchlist, \
+                patch.object(self.search_lambda, '_sqlite_delete_one'):
+            self.search_lambda._process_message('alpha.com', 'user@example.com', 'YES', 'NO')
+
+        self.assertEqual(collect_results.call_count, 7)
+        self.assertEqual(sync_table.call_count, 7)
+        self.assertEqual(refresh_counts.call_count, 1)
+        self.assertEqual(
+            refresh_counts.call_args.args[3],
+            [
+                os.environ['OSINT_TABLE'],
+                os.environ['MALWARE_TABLE'],
+                os.environ['DAILYREMOVE_TABLE'],
+                os.environ['DAILYUPDATE_TABLE'],
+                os.environ['WEEKLYREMOVE_TABLE'],
+                os.environ['WEEKLYUPDATE_TABLE'],
+                os.environ['MONTHLYREMOVE_TABLE'],
+                os.environ['MONTHLYUPDATE_TABLE'],
+            ],
+        )
+        self.assertEqual(update_watchlist.call_count, 1)
+
+    def test_refresh_permutation_counts_uses_all_tables_and_dynamodb_rows(self):
+        permutations = [
+            {'permutation': 'lukah', 'enabled': 'ON', 'unique_domains': 0, 'unique_sources': 0},
+            {'permutation': 'alpha', 'enabled': 'ON', 'unique_domains': 0, 'unique_sources': 0},
+        ]
+
+        table_rows = {
+            os.environ['OSINT_TABLE']: {
+                'x-lukah-1.com': {
+                    'sources': ['https://source/osint-a', 'https://source/osint-b'],
+                    'matched_permutations': ['lukah'],
+                }
+            },
+            os.environ['MALWARE_TABLE']: {
+                'x-lukah-2.net': {
+                    'sources': ['https://domains-monitor.com'],
+                    'matched_permutations': ['lukah'],
+                }
+            },
+            os.environ['DAILYUPDATE_TABLE']: {
+                'alpha-update.org': {
+                    'sources': ['https://domains-monitor.com'],
+                    'matched_permutations': ['alpha'],
+                }
+            },
+        }
+
+        def _fake_list_table_domains(table_name, _email, _domain):
+            return table_rows.get(table_name, {})
+
+        with patch.object(self.search_lambda, '_list_table_domains', side_effect=_fake_list_table_domains):
+            self.search_lambda._refresh_permutation_counts_from_tables(
+                email='user@example.com',
+                domain='lukach.io',
+                permutations=permutations,
+                table_names=[
+                    os.environ['OSINT_TABLE'],
+                    os.environ['MALWARE_TABLE'],
+                    os.environ['DAILYREMOVE_TABLE'],
+                    os.environ['DAILYUPDATE_TABLE'],
+                    os.environ['WEEKLYREMOVE_TABLE'],
+                    os.environ['WEEKLYUPDATE_TABLE'],
+                    os.environ['MONTHLYREMOVE_TABLE'],
+                    os.environ['MONTHLYUPDATE_TABLE'],
+                ],
+            )
+
+        by_term = {entry['permutation']: entry for entry in permutations}
+        self.assertEqual(by_term['lukah']['unique_domains'], 2)
+        self.assertEqual(by_term['lukah']['unique_sources'], 3)
+        self.assertEqual(by_term['alpha']['unique_domains'], 1)
+        self.assertEqual(by_term['alpha']['unique_sources'], 1)
+
+    def test_refresh_permutation_counts_ignores_rows_without_stored_matches(self):
+        permutations = [
+            {'permutation': 'lukah', 'enabled': 'ON', 'unique_domains': 0, 'unique_sources': 0},
+        ]
+
+        table_rows = {
+            os.environ['MALWARE_TABLE']: {
+                # Row without stored permutation attribution must not be counted.
+                'x-lukah-legacy.net': {
+                    'sources': ['https://domains-monitor.com'],
+                    'matched_permutations': [],
+                }
+            }
+        }
+
+        def _fake_list_table_domains(table_name, _email, _domain):
+            return table_rows.get(table_name, {})
+
+        with patch.object(self.search_lambda, '_list_table_domains', side_effect=_fake_list_table_domains):
+            self.search_lambda._refresh_permutation_counts_from_tables(
+                email='user@example.com',
+                domain='lukach.io',
+                permutations=permutations,
+                table_names=[os.environ['MALWARE_TABLE']],
+            )
+
+        self.assertEqual(permutations[0]['unique_domains'], 0)
+        self.assertEqual(permutations[0]['unique_sources'], 0)
 
 
 if __name__ == '__main__':

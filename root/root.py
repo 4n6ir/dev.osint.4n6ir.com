@@ -184,7 +184,7 @@ def handler(_event, _context):
                 </li>
                 <li>
                     <span>Confirm with one-time code</span>
-                    A code is sent to your inbox. Enter it to complete login. No password is required.
+                    A code is sent to your inbox, usually within 1-2 minutes. Enter it to complete login. No password is required.
                 </li>
                 <li>
                     <span>After sign-in</span>
@@ -196,7 +196,11 @@ def handler(_event, _context):
                 </li>
                 <li>
                     <span>Code did not arrive</span>
-                    Check spam or junk folders, confirm the email address is correct, then request a fresh sign-in code.
+                    Check spam or junk folders, confirm the email address is correct, and look for mail from <b>hello@4n6ir.com</b>. Then request a fresh sign-in code.
+                </li>
+                <li>
+                    <span>Need support</span>
+                    If sign-in still fails, contact your sponsor or administrator to confirm your invited account access.
                 </li>
             </ol>
               <div style="text-align:center">

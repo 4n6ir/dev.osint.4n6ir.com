@@ -207,7 +207,7 @@ def handler(event, _context):
                 </li>
                 <li>
                     <span>Verify with one-time code</span>
-                    Use the code sent to your email to complete authentication.
+                    Use the code sent to your email to complete authentication. Delivery is usually within 1-2 minutes.
                 </li>
                 <li>
                     <span>Expected result</span>
@@ -219,7 +219,11 @@ def handler(event, _context):
                 </li>
                 <li>
                     <span>No code in inbox</span>
-                    Check spam or junk folders first. If needed, restart sign-in and request a new one-time code.
+                    Check spam or junk folders first and look for mail from <b>hello@4n6ir.com</b>. If needed, restart sign-in and request a new one-time code.
+                </li>
+                <li>
+                    <span>Need support</span>
+                    If access still fails, contact your sponsor or administrator to verify your invitation.
                 </li>
             </ol>
             <div style="text-align:center">
@@ -419,7 +423,7 @@ def handler(event, _context):
                 </li>
                 <li>
                     <span>Code-based login</span>
-                    Enter the verification code to continue. No password is required.
+                    Enter the verification code to continue. No password is required, and codes usually arrive within 1-2 minutes.
                 </li>
                 <li>
                     <span>Automatic redirect</span>
@@ -430,8 +434,12 @@ def handler(event, _context):
                     If the code is expired or incorrect, return to sign-in and request a fresh code.
                 </li>
                 <li>
+                    <span>Session behavior</span>
+                    For security, inactive sessions may expire and require sign-in again.
+                </li>
+                <li>
                     <span>Invite access issues</span>
-                    If login still fails, verify you are using the invited email account. Non-invited addresses are rejected.
+                    If login still fails, verify you are using the invited email account. Non-invited addresses are rejected, and support can be requested through your sponsor or administrator.
                 </li>
             </ol>
             <div style="text-align:center">
