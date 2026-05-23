@@ -62,13 +62,13 @@ def handler(_event, _context):
     digest_items = _query_all(
         digest_table,
         Key('pk').eq('OSINT#'),
-        projection='#pk, #sk, #email, #domain, #tbl',
+        projection='#pk, #sk, #email, #tbl, #result',
         expression_names={
             '#pk': 'pk',
             '#sk': 'sk',
             '#email': 'email',
-            '#domain': 'domain',
             '#tbl': 'tbl',
+            '#result': 'result',
         },
     )
 
@@ -92,28 +92,28 @@ def handler(_event, _context):
 
         new_domains = sorted(
             {
-                str(item.get('domain', '')).strip().lower()
+                str(item.get('result', '')).strip().lower()
                 for item in email_items
-                if 'dailyupdate' in str(item.get('tbl', '')).lower() and item.get('domain')
+                if 'dailyupdate' in str(item.get('tbl', '')).lower() and item.get('result')
             }
         )
 
         expired_domains = sorted(
             {
-                str(item.get('domain', '')).strip().lower()
+                str(item.get('result', '')).strip().lower()
                 for item in email_items
-                if 'dailyremove' in str(item.get('tbl', '')).lower() and item.get('domain')
+                if 'dailyremove' in str(item.get('tbl', '')).lower() and item.get('result')
             }
         )
 
         suspect_domains = sorted(
             {
-                str(item.get('domain', '')).strip().lower()
+                str(item.get('result', '')).strip().lower()
                 for item in email_items
                 if (
                     'malware' in str(item.get('tbl', '')).lower()
                     or 'osint' in str(item.get('tbl', '')).lower()
-                ) and item.get('domain')
+                ) and item.get('result')
             }
         )
 

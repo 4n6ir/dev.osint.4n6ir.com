@@ -65,9 +65,9 @@ class DigestLambdaTests(unittest.TestCase):
 
     def test_groups_digest_items_and_queues_email(self):
         items = [
-            {'pk': 'OSINT#', 'sk': 'OSINT#alice@example.com#alpha.com#dailyupdate#', 'email': 'alice@example.com', 'domain': 'alpha.com', 'tbl': 'dailyupdate'},
-            {'pk': 'OSINT#', 'sk': 'OSINT#alice@example.com#beta.com#dailyremove#', 'email': 'alice@example.com', 'domain': 'beta.com', 'tbl': 'dailyremove'},
-            {'pk': 'OSINT#', 'sk': 'OSINT#alice@example.com#gamma.com#malware#', 'email': 'alice@example.com', 'domain': 'gamma.com', 'tbl': 'malware'},
+            {'pk': 'OSINT#', 'sk': 'OSINT#alice@example.com#alpha.com#dailyupdate#alpha-new.com#', 'email': 'alice@example.com', 'tbl': 'dailyupdate', 'result': 'alpha-new.com'},
+            {'pk': 'OSINT#', 'sk': 'OSINT#alice@example.com#beta.com#dailyremove#beta-old.com#', 'email': 'alice@example.com', 'tbl': 'dailyremove', 'result': 'beta-old.com'},
+            {'pk': 'OSINT#', 'sk': 'OSINT#alice@example.com#gamma.com#malware#gamma-bad.com#', 'email': 'alice@example.com', 'tbl': 'malware', 'result': 'gamma-bad.com'},
         ]
         table = _FakeDigestTable(items)
         fake_sqs = _FakeSqs()
@@ -81,12 +81,15 @@ class DigestLambdaTests(unittest.TestCase):
         payload = json.loads(fake_sqs.messages[0]['MessageBody'])
         self.assertEqual(payload['to'], 'alice@example.com')
         self.assertIn('New Domains', payload['body'])
+        self.assertIn('alpha-new.com', payload['body'])
         self.assertIn('Expired Domains', payload['body'])
+        self.assertIn('beta-old.com', payload['body'])
         self.assertIn('Suspect Domains', payload['body'])
+        self.assertIn('gamma-bad.com', payload['body'])
         self.assertEqual(len(table.batch.deleted), 3)
         self.assertEqual(
             table.last_query_kwargs.get('ProjectionExpression'),
-            '#pk, #sk, #email, #domain, #tbl',
+            '#pk, #sk, #email, #tbl, #result',
         )
         self.assertEqual(
             table.last_query_kwargs.get('ExpressionAttributeNames'),
@@ -94,8 +97,8 @@ class DigestLambdaTests(unittest.TestCase):
                 '#pk': 'pk',
                 '#sk': 'sk',
                 '#email': 'email',
-                '#domain': 'domain',
                 '#tbl': 'tbl',
+                '#result': 'result',
             },
         )
 

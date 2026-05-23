@@ -55,20 +55,21 @@ def handler(event, context):
         item = _deserialize(new_image)
         email = _normalize_email(item.get('email', ''))
         domain = _normalize_domain(item.get('domain', ''))
+        result = _normalize_domain(item.get('result', ''))
         table_name = (_extract_table_name(record) or item.get('tbl', '') or '').strip().lower()
 
-        if not email or not domain or not table_name:
+        if not email or not domain or not table_name or not result:
             skipped += 1
             continue
 
-        digest_sk = f'OSINT#{email}#{domain}#{table_name}#'
+        digest_sk = f'OSINT#{email}#{domain}#{table_name}#{result}#'
         DIGEST.put_item(
             Item={
                 'pk': 'OSINT#',
                 'sk': digest_sk,
                 'email': email,
-                'domain': domain,
                 'tbl': table_name,
+                'result': result,
                 'ttl': _ttl_epoch_7_days(),
             }
         )
