@@ -63,9 +63,8 @@ class OsintCompile(Stack):
                 S3_DOMAINS_BUCKET=domains_bucket_name,
                 S3_DOWNLOAD_BUCKET=download_bucket_name,
             ),
-            ephemeral_storage_size=Size.gibibytes(3),
             timeout=Duration.seconds(900),
-            memory_size=3008,
+            memory_size=1024,
             role=role,
         )
 

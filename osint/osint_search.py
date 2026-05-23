@@ -80,7 +80,7 @@ class OsintSearch(Stack):
             },
             ephemeral_storage_size=Size.gibibytes(3),
             timeout=Duration.seconds(900),
-            memory_size=3008,
+            memory_size=2048,
             role=role,
         )
 

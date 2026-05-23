@@ -75,7 +75,6 @@ class OsintTld(Stack):
                 TLD_TABLE='tld',
                 GITHUB_URL=Config.GITHUB_URL,
             ),
-            ephemeral_storage_size=Size.gibibytes(1),
             timeout=Duration.seconds(900),
             memory_size=256,
             role=role,

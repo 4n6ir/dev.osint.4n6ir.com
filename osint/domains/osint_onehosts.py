@@ -66,9 +66,8 @@ class OsintOneHosts(Stack):
                 S3_DOMAINS_BUCKET=domains_bucket_name,
                 GITHUB_URL=Config.GITHUB_URL,
             ),
-            ephemeral_storage_size=Size.gibibytes(1),
             timeout=Duration.seconds(900),
-            memory_size=1024,
+            memory_size=512,
             role=role,
             layers=[
                 requests,

@@ -76,8 +76,8 @@ class OsintDigest(Stack):
             environment={
                 'DIGEST_TABLE': digest_table.table_name,
             },
-            timeout=Duration.seconds(300),
-            memory_size=512,
+            timeout=Duration.seconds(900),
+            memory_size=256,
             role=action_role,
         )
 
@@ -132,8 +132,8 @@ class OsintDigest(Stack):
                 'FROM_EMAIL': 'hello@4n6ir.com',
                 'DIGEST_SUBJECT': 'OSINT: Alert Digest',
             },
-            timeout=Duration.seconds(300),
-            memory_size=512,
+            timeout=Duration.seconds(900),
+            memory_size=256,
             role=digest_role,
         )
 
@@ -175,7 +175,7 @@ class OsintDigest(Stack):
                 'FROM_EMAIL': 'hello@4n6ir.com',
             },
             retry_attempts=0,
-            timeout=Duration.seconds(120),
+            timeout=Duration.seconds(900),
             memory_size=256,
             role=email_role,
         )

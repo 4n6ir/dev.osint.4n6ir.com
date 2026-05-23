@@ -92,9 +92,8 @@ class OsintDownload(Stack):
                 SECRET_MGR_ARN = secret.secret_arn,
                 GITHUB_URL = Config.GITHUB_URL
             ),
-            ephemeral_storage_size = Size.gibibytes(3),
             timeout = Duration.seconds(900),
-            memory_size = 3008,
+            memory_size = 1024,
             role = role,
             layers = [
                 requests
