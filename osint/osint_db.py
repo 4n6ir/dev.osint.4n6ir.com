@@ -12,9 +12,13 @@ class OsintDb(Stack):
     def __init__(self, scope: Construct, construct_id: str, **kwargs) -> None:
         super().__init__(scope, construct_id, **kwargs)
 
-        state_table = None
-        subscription_table = None
-        osint_table = None
+        tables = {}
+        stream_enabled_namespaces = {
+            'dailyremove',
+            'dailyupdate',
+            'malware',
+            'osint',
+        }
         for namespace in [
             'dailyremove',
             'dailyupdate',
@@ -28,6 +32,10 @@ class OsintDb(Stack):
             'weeklyremove',
             'weeklyupdate',
         ]:
+            table_kwargs = {}
+            if namespace in stream_enabled_namespaces:
+                table_kwargs['dynamo_stream'] = _dynamodb.StreamViewType.NEW_IMAGE
+
             table = _dynamodb.TableV2(
                 self,
                 namespace,
@@ -47,13 +55,9 @@ class OsintDb(Stack):
                 ),
                 deletion_protection=False,
                 time_to_live_attribute='ttl',
+                **table_kwargs,
             )
-            if namespace == 'state':
-                state_table = table
-            if namespace == 'subscription':
-                subscription_table = table
-            if namespace == 'osint':
-                osint_table = table
+            tables[namespace] = table
 
         _dynamodb.TableV2(
             self,
@@ -131,7 +135,11 @@ class OsintDb(Stack):
         )
 
         self.watchlist = watchlist_table
-        self.state = state_table
-        self.subscription = subscription_table
-        self.osint = osint_table
+        self.dailyremove = tables['dailyremove']
+        self.dailyupdate = tables['dailyupdate']
+        self.digest = tables['digest']
+        self.malware = tables['malware']
+        self.state = tables['state']
+        self.subscription = tables['subscription']
+        self.osint = tables['osint']
         self.users = users_table

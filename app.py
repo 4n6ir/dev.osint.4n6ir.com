@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+import importlib
 import os
 
 import aws_cdk as cdk
@@ -37,6 +38,8 @@ from osint.osint_search import OsintSearch
 from osint.osint_insert import OsintInsert
 from osint.osint_create import OsintCreate
 from osint.osint_daily import OsintDaily
+
+OsintDigest = importlib.import_module('osint.osint_digest').OsintDigest
 
 app = cdk.App()
 
@@ -253,6 +256,24 @@ create_stack = OsintCreate(
 create_stack.add_dependency(s3_stack)
 create_stack.add_dependency(db_stack)
 create_stack.add_dependency(insert_stack)
+
+digest_stack = OsintDigest(
+    app, 'OsintDigest',
+    dailyremove_table=db_stack.dailyremove,
+    dailyupdate_table=db_stack.dailyupdate,
+    digest_table=db_stack.digest,
+    malware_table=db_stack.malware,
+    osint_table=db_stack.osint,
+    env=cdk.Environment(
+        account=os.getenv('CDK_DEFAULT_ACCOUNT'),
+        region=Config.IDP_REGION
+    ),
+    synthesizer=cdk.DefaultStackSynthesizer(
+        qualifier=Config.CDK_QUALIFIER
+    )
+)
+
+digest_stack.add_dependency(db_stack)
 
 compile_stack = OsintCompile(
     app, 'OsintCompile',
