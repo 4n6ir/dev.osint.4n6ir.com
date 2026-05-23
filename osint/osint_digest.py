@@ -43,7 +43,7 @@ class OsintDigest(Stack):
             self,
             'queue',
             queue_name=f'osint-email-{region}',
-            visibility_timeout=Duration.seconds(120),
+            visibility_timeout=Duration.seconds(900),
             dead_letter_queue=_sqs.DeadLetterQueue(
                 queue=dlq,
                 max_receive_count=1,
