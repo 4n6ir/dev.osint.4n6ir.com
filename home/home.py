@@ -2311,14 +2311,6 @@ def _render_form(authorization_header, identity, domains=None, matched_slds=None
             color: #10233c;
         }}
 
-        .help-steps img {{
-            display: block;
-            max-width: 100%;
-            border-radius: 8px;
-            border: 1px solid #dbe4ee;
-            margin: 0;
-        }}
-
         @media (max-width: 640px) {{
             main {{
                 margin: 20px 12px;
@@ -2353,14 +2345,36 @@ def _render_form(authorization_header, identity, domains=None, matched_slds=None
             <h2 style="text-align:center">OSINT Help</h2>
             <ol class="help-steps">
                 <li>
-                    <span>Step 1: Select Remove and Submit</span>
-                    Enter an existing domain, select <b>Remove</b>, then click <b>Submit</b>.
-                    <img src="https://cdn.lukach.io/help/remove-domain.png" alt="Remove Domain">
+                    <span>Home View</span>
+                    This is your main dashboard. Enter a domain in the Domain box, choose an action, and select <b>Submit</b> to continue.
                 </li>
                 <li>
-                    <span>Step 2: Successful Delete</span>
-                    If the request succeeds, the domain is removed and a success result is shown.
-                    <img src="https://cdn.lukach.io/help/successful-delete.png" alt="Successful Delete">
+                    <span>Remove</span>
+                    Select <b>Remove</b> when you want to delete a domain from your watchlist. The domain must already exist in your list.
+                </li>
+                <li>
+                    <span>Add</span>
+                    Select <b>Add</b> to track a new domain. Domains must be entered as a single base domain, for example example.com.
+                </li>
+                <li>
+                    <span>Domain format rules</span>
+                    Enter one base domain only, such as <b>example.com</b>. Do not include subdomains like <b>mail.example.com</b>.
+                </li>
+                <li>
+                    <span>Settings</span>
+                    Open <b>Configuration</b> to verify and save your Domains Monitor API token. Saved subscription details appear on that screen.
+                </li>
+                <li>
+                    <span>Domain View</span>
+                    Select any domain from your list to open detailed sections for suspect domains, new domains, and expired domains.
+                </li>
+                <li>
+                    <span>Permutations View</span>
+                    In Domain View, select the permutations count to review detected variations. Use <b>Enable</b> or <b>Disable</b> to control each permutation.
+                </li>
+                <li>
+                    <span>Quick controls</span>
+                    Use <b>?</b> for help, <b>↺</b> to refresh data, and <b>X</b> to log off.
                 </li>
             </ol>
             <div style="text-align:center">
@@ -2375,7 +2389,7 @@ def _render_form(authorization_header, identity, domains=None, matched_slds=None
             <button class="logoff-button" type="button" title="Cognito Log Off" onclick="logOff()">X</button>
         </div>
 
-        <img src="https://cdn.lukach.io/lunker.png" alt="OSINT Logo">
+        <img src="https://cdn.4n6ir.com/lunker.png" alt="OSINT Logo">
 
         <h1>Gone Fishing!</h1>
         <div class="identity">
@@ -3187,7 +3201,7 @@ def _render_form(authorization_header, identity, domains=None, matched_slds=None
                 '<button class="refresh-button" type="button" title="Refresh Data" onclick="refreshCurrentView(event)">↺</button>' +
                 '<button class="logoff-button" type="button" title="Cognito Log Off" onclick="logOff()">X</button>' +
                 '</div>' +
-                '<img src="https://cdn.lukach.io/lunker.png" alt="OSINT Logo">' +
+                '<img src="https://cdn.4n6ir.com/lunker.png" alt="OSINT Logo">' +
                 '<div class="view-header">' +
                 '<p style="margin:0;"><strong>Domain:</strong> ' + safeDomain + '</p>' +
                 '<p style="margin:4px 0 0;"><strong>Permutations:</strong> <a class="inline-link" href="#" onclick="showPermutations(' + domainLiteral + '); return false;">' + String(safePermutations) + '</a></p>' +
@@ -3280,7 +3294,7 @@ def _render_form(authorization_header, identity, domains=None, matched_slds=None
                 '<button class="refresh-button" type="button" title="Refresh Data" onclick="refreshCurrentView(event)">↺</button>' +
                 '<button class="logoff-button" type="button" title="Cognito Log Off" onclick="logOff()">X</button>' +
                 '</div>' +
-                '<img src="https://cdn.lukach.io/lunker.png" alt="OSINT Logo">' +
+                '<img src="https://cdn.4n6ir.com/lunker.png" alt="OSINT Logo">' +
                 '<div class="view-header">' +
                 '<p><strong>Domain:</strong> ' + safeDomain + '</p>' +
                 '<p><strong>Permutations:</strong> ' + String(sortedRows.length) + '</p>' +
@@ -3384,7 +3398,7 @@ def _render_form(authorization_header, identity, domains=None, matched_slds=None
                 '<button class="refresh-button" type="button" title="Refresh Data" onclick="refreshCurrentView(event)">↺</button>' +
                 '<button class="logoff-button" type="button" title="Cognito Log Off" onclick="logOff()">X</button>' +
                 '</div>' +
-                '<img src="https://cdn.lukach.io/lunker.png" alt="OSINT Logo">' +
+                '<img src="https://cdn.4n6ir.com/lunker.png" alt="OSINT Logo">' +
                 '<h1>Configuration</h1>' +
                 '<div style="text-align:left; margin: 0 0 16px; padding: 16px; border: 1px solid #e4e7ec; border-radius: 16px; background: #fff;">' +
                 '<p style="margin:0 0 6px;"><strong>Domains Monitor Subscription</strong>' + (account && account.email ? ' <span style="color:#166534;">✓ ACTIVE</span>' : '') + '</p>' +
@@ -3682,14 +3696,6 @@ def _render_result(message, success=False, authorization_header='', operation='s
             color: #10233c;
         }}
 
-        .help-steps img {{
-            display: block;
-            max-width: 100%;
-            border-radius: 8px;
-            border: 1px solid #dbe4ee;
-            margin: 0;
-        }}
-
         .help-close {{
             display: inline-block;
             margin-top: 12px;
@@ -3734,17 +3740,38 @@ def _render_result(message, success=False, authorization_header='', operation='s
     <section id="osint-help" class="help-modal-overlay" aria-hidden="true" aria-live="polite">
         <div class="help-modal" role="dialog" aria-modal="true" aria-label="OSINT Help">
             <h2 style="text-align:center">OSINT Help</h2>
-            <h3>Remove Domain</h3>
             <ol class="help-steps">
                 <li>
-                    <span>Step 1: Select Remove and Submit</span>
-                    Enter an existing domain, select <b>Remove</b>, then click <b>Submit</b>.
-                    <img src="https://cdn.lukach.io/help/remove-domain.png" alt="Remove Domain">
+                    <span>Home View</span>
+                    Use the Domain field to submit an add or remove request, then return to the dashboard to review your updated list.
                 </li>
                 <li>
-                    <span>Step 2: Successful Delete</span>
-                    If the request succeeds, the domain is removed and a success result is shown.
-                    <img src="https://cdn.lukach.io/help/successful-delete.png" alt="Successful Delete">
+                    <span>Remove</span>
+                    Choose <b>Remove</b> to delete a tracked domain. Successful deletion returns an updated result.
+                </li>
+                <li>
+                    <span>Add</span>
+                    Choose <b>Add</b> to create a new watchlist entry for a base domain.
+                </li>
+                <li>
+                    <span>Domain format rules</span>
+                    Use one base domain only, such as <b>example.com</b>. Entries with extra dots are rejected.
+                </li>
+                <li>
+                    <span>Settings</span>
+                    Use <b>Configuration</b> to verify your Domains Monitor token and confirm the active subscription record.
+                </li>
+                <li>
+                    <span>Domain View</span>
+                    Open a domain to inspect OSINT findings and registration activity grouped by section.
+                </li>
+                <li>
+                    <span>Permutations View</span>
+                    From Domain View, open permutations to review variations and toggle each one on or off.
+                </li>
+                <li>
+                    <span>Quick controls</span>
+                    Use <b>?</b> for help, <b>↺</b> to refresh data, and <b>X</b> to log off.
                 </li>
             </ol>
             <div style="text-align:center">
@@ -3760,7 +3787,7 @@ def _render_result(message, success=False, authorization_header='', operation='s
             <button class="logoff-button" type="button" title="Cognito Log Off" onclick="logOff()">X</button>
         </div>
 
-        <img src="https://cdn.lukach.io/lunker.png" alt="OSINT Logo">
+        <img src="https://cdn.4n6ir.com/lunker.png" alt="OSINT Logo">
         <h1>{heading}</h1>
         <p>{safe_message}</p>
         <div class="actions">

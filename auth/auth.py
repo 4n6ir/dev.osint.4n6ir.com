@@ -157,14 +157,6 @@ def handler(event, _context):
             color: #10233c;
         }
 
-        .help-steps img {
-            display: block;
-            max-width: 100%;
-            border-radius: 8px;
-            border: 1px solid #dbe4ee;
-            margin: 0;
-        }
-
         .help-close {
             display: inline-block;
             margin-top: 12px;
@@ -206,34 +198,28 @@ def handler(event, _context):
             <h2 style="text-align:center">OSINT Help</h2>
             <ol class="help-steps">
                 <li>
-                    <span>Click Login</span>
-                    Click the <b>Log In</b> button on this page to begin the sign-in process.
-                    <img src="https://cdn.4n6ir.com/help/root.png" alt="Click Login">
+                    <span>Why you are on this page</span>
+                    This screen appears when access is required or your session has ended.
                 </li>
                 <li>
-                    <span>Enter Email Address</span>
-                    Type the email address associated with your account and click <b>Next</b>.
-                    <img src="https://cdn.4n6ir.com/help/signin.png" alt="Enter Email Address">
+                    <span>Sign in again</span>
+                    Select <b>Sign In</b>, enter your account email, and continue.
                 </li>
                 <li>
-                    <span>Enter the Code sent to your Email</span>
-                    Check your inbox for a one-time code. Enter it to sign in and click <b>Continue</b> — no password required.
-                    <img src="https://cdn.4n6ir.com/help/passwordless.png" alt="Enter One-Time Code">
+                    <span>Verify with one-time code</span>
+                    Use the code sent to your email to complete authentication.
                 </li>
                 <li>
-                    <span>Successful Login Redirects Automatically</span>
-                    After a valid code is accepted, you will be redirected back to the application automatically.
-                    <img src="https://cdn.4n6ir.com/help/login-success.png" alt="Successful Login">
+                    <span>Expected result</span>
+                    A successful sign-in forwards you to the application automatically.
                 </li>
                 <li>
-                    <span>Failed Login returns to Sign-In</span>
-                    If the code is invalid or expired, you will be returned to the sign-in page to try again.
-                    <img src="https://cdn.4n6ir.com/help/login-failure.png" alt="Failed Login">
+                    <span>If authentication fails</span>
+                    Invalid or expired codes return you to sign-in so you can request another code.
                 </li>
                 <li>
-                    <span>First Login View</span>
-                    On your first successful login you will see the regional fishing grounds landing page.
-                    <img src="https://cdn.4n6ir.com/help/first-login.png" alt="First Login View">
+                    <span>No code in inbox</span>
+                    Check spam or junk folders first. If needed, restart sign-in and request a new one-time code.
                 </li>
             </ol>
             <div style="text-align:center">
@@ -389,14 +375,6 @@ def handler(event, _context):
             color: #10233c;
         }
 
-        .help-steps img {
-            display: block;
-            max-width: 100%;
-            border-radius: 8px;
-            border: 1px solid #dbe4ee;
-            margin: 0;
-        }
-
         .help-close {
             display: inline-block;
             margin-top: 12px;
@@ -429,37 +407,31 @@ def handler(event, _context):
 <body>
     <section id="osint-help" class="help-modal-overlay" aria-hidden="true" aria-live="polite">
         <div class="help-modal" role="dialog" aria-modal="true" aria-label="OSINT Help">
-            <h2>OSINT Help - Invite Only</h2>
+            <h2>OSINT Help</h2>
             <ol class="help-steps">
                 <li>
-                    <span>Click Login</span>
-                    Click the <b>Log In</b> button on this page to begin the sign-in process.
-                    <img src="https://cdn.4n6ir.com/help/root.png" alt="Click Login">
+                    <span>Invite-only sign-in</span>
+                    Access is limited to invited accounts. Use the invited email address during sign-in.
                 </li>
                 <li>
-                    <span>Enter Email Address</span>
-                    Type the email address associated with your invite and click <b>Continue</b>.
-                    <img src="https://cdn.4n6ir.com/help/signin.png" alt="Enter Email Address">
+                    <span>Email confirmation</span>
+                    After entering your email, a one-time verification code is sent to your inbox.
                 </li>
                 <li>
-                    <span>Enter the Code Sent to Your Email</span>
-                    Check your inbox for a one-time code. Enter it to sign in — no password required.
-                    <img src="https://cdn.4n6ir.com/help/passwordless.png" alt="Enter One-Time Code">
+                    <span>Code-based login</span>
+                    Enter the verification code to continue. No password is required.
                 </li>
                 <li>
-                    <span>Successful Login Redirects Automatically</span>
-                    After a valid code is accepted, you will be redirected back to the app automatically.
-                    <img src="https://cdn.4n6ir.com/help/login-success.png" alt="Successful Login">
+                    <span>Automatic redirect</span>
+                    Successful verification redirects you to the main application without additional steps.
                 </li>
                 <li>
-                    <span>Failed Login Returns to Sign-In</span>
-                    If the code is invalid or expired, you will be returned to the sign-in page to try again.
-                    <img src="https://cdn.4n6ir.com/help/login-failure.png" alt="Failed Login">
+                    <span>Retry path</span>
+                    If the code is expired or incorrect, return to sign-in and request a fresh code.
                 </li>
                 <li>
-                    <span>First Login View</span>
-                    On your first successful login you will see the regional fishing grounds landing page.
-                    <img src="https://cdn.4n6ir.com/help/first-login.png" alt="First Login View">
+                    <span>Invite access issues</span>
+                    If login still fails, verify you are using the invited email account. Non-invited addresses are rejected.
                 </li>
             </ol>
             <div style="text-align:center">
