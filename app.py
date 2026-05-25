@@ -5,6 +5,33 @@ import os
 import aws_cdk as cdk
 
 from config import Config
+from osint.addresses.osint_c2intelfeeds import OsintAddressesC2IntelFeeds
+from osint.addresses.osint_inversiondnsbl import OsintAddressesInversionDnsbl
+from osint.addresses.osint_ultimatehosts import OsintAddressesUltimateHosts
+from osint.addresses.osint_binarydefense import OsintBinaryDefense
+from osint.addresses.osint_blocklistde import OsintBlocklistDe
+from osint.addresses.osint_blocklistua import OsintBlocklistUa
+from osint.addresses.osint_botscout import OsintBotScout
+from osint.addresses.osint_bruteforceblocker import OsintBruteForceBlocker
+from osint.addresses.osint_c2tracker import OsintC2Tracker
+from osint.addresses.osint_cinsscore import OsintCinsScore
+from osint.addresses.osint_datashield import OsintDataShield
+from osint.addresses.osint_feedwalla import OsintFeedwalla
+from osint.addresses.osint_feodotracker import OsintFeodoTracker
+from osint.addresses.osint_firehol import OsintFirehol
+from osint.addresses.osint_freeproxylist import OsintFreeProxyList
+from osint.addresses.osint_greensnow import OsintGreenSnow
+from osint.addresses.osint_ipsum import OsintIpsum
+from osint.addresses.osint_jamesbrine import OsintJamesBrine
+from osint.addresses.osint_myipms import OsintMyIpms
+from osint.addresses.osint_nubinetwork import OsintNubiNetwork
+from osint.addresses.osint_proofpoint import OsintProofPoint
+from osint.addresses.osint_rutgers import OsintRutgers
+from osint.addresses.osint_sansisc import OsintSansIsc
+from osint.addresses.osint_sblam import OsintSblam
+from osint.addresses.osint_stopforumspam import OsintStopForumSpam
+from osint.addresses.osint_torexit import OsintTorExit
+from osint.addresses.osint_torlist import OsintTorList
 from osint.osint_compile import OsintCompile
 from osint.domains.osint_c2intelfeeds import OsintC2IntelFeeds
 from osint.domains.osint_certpl import OsintCertPl
@@ -287,6 +314,358 @@ compile_stack = OsintCompile(
 )
 
 compile_stack.add_dependency(s3_stack)
+
+binarydefense_stack = OsintBinaryDefense(
+    app, 'OsintBinaryDefense',
+    env = cdk.Environment(
+        account = os.getenv('CDK_DEFAULT_ACCOUNT'),
+        region = Config.IDP_REGION
+    ),
+    synthesizer = cdk.DefaultStackSynthesizer(
+        qualifier = Config.CDK_QUALIFIER
+    )
+)
+
+binarydefense_stack.add_dependency(layers_stack)
+binarydefense_stack.add_dependency(s3_stack)
+
+blocklistde_stack = OsintBlocklistDe(
+    app, 'OsintBlocklistDe',
+    env = cdk.Environment(
+        account = os.getenv('CDK_DEFAULT_ACCOUNT'),
+        region = Config.IDP_REGION
+    ),
+    synthesizer = cdk.DefaultStackSynthesizer(
+        qualifier = Config.CDK_QUALIFIER
+    )
+)
+blocklistde_stack.add_dependency(layers_stack)
+blocklistde_stack.add_dependency(s3_stack)
+
+blocklistua_stack = OsintBlocklistUa(
+    app, 'OsintBlocklistUa',
+    env = cdk.Environment(
+        account = os.getenv('CDK_DEFAULT_ACCOUNT'),
+        region = Config.IDP_REGION
+    ),
+    synthesizer = cdk.DefaultStackSynthesizer(
+        qualifier = Config.CDK_QUALIFIER
+    )
+)
+blocklistua_stack.add_dependency(layers_stack)
+blocklistua_stack.add_dependency(s3_stack)
+
+botscout_stack = OsintBotScout(
+    app, 'OsintBotScout',
+    env = cdk.Environment(
+        account = os.getenv('CDK_DEFAULT_ACCOUNT'),
+        region = Config.IDP_REGION
+    ),
+    synthesizer = cdk.DefaultStackSynthesizer(
+        qualifier = Config.CDK_QUALIFIER
+    )
+)
+botscout_stack.add_dependency(layers_stack)
+botscout_stack.add_dependency(s3_stack)
+
+bruteforceblocker_stack = OsintBruteForceBlocker(
+    app, 'OsintBruteForceBlocker',
+    env = cdk.Environment(
+        account = os.getenv('CDK_DEFAULT_ACCOUNT'),
+        region = Config.IDP_REGION
+    ),
+    synthesizer = cdk.DefaultStackSynthesizer(
+        qualifier = Config.CDK_QUALIFIER
+    )
+)
+bruteforceblocker_stack.add_dependency(layers_stack)
+bruteforceblocker_stack.add_dependency(s3_stack)
+
+addresses_c2intelfeeds_stack = OsintAddressesC2IntelFeeds(
+    app, 'OsintAddressesC2IntelFeeds',
+    env = cdk.Environment(
+        account = os.getenv('CDK_DEFAULT_ACCOUNT'),
+        region = Config.IDP_REGION
+    ),
+    synthesizer = cdk.DefaultStackSynthesizer(
+        qualifier = Config.CDK_QUALIFIER
+    )
+)
+addresses_c2intelfeeds_stack.add_dependency(layers_stack)
+addresses_c2intelfeeds_stack.add_dependency(s3_stack)
+
+c2tracker_stack = OsintC2Tracker(
+    app, 'OsintC2Tracker',
+    env = cdk.Environment(
+        account = os.getenv('CDK_DEFAULT_ACCOUNT'),
+        region = Config.IDP_REGION
+    ),
+    synthesizer = cdk.DefaultStackSynthesizer(
+        qualifier = Config.CDK_QUALIFIER
+    )
+)
+c2tracker_stack.add_dependency(layers_stack)
+c2tracker_stack.add_dependency(s3_stack)
+
+cinsscore_stack = OsintCinsScore(
+    app, 'OsintCinsScore',
+    env = cdk.Environment(
+        account = os.getenv('CDK_DEFAULT_ACCOUNT'),
+        region = Config.IDP_REGION
+    ),
+    synthesizer = cdk.DefaultStackSynthesizer(
+        qualifier = Config.CDK_QUALIFIER
+    )
+)
+cinsscore_stack.add_dependency(layers_stack)
+cinsscore_stack.add_dependency(s3_stack)
+
+feodotracker_stack = OsintFeodoTracker(
+    app, 'OsintFeodoTracker',
+    env = cdk.Environment(
+        account = os.getenv('CDK_DEFAULT_ACCOUNT'),
+        region = Config.IDP_REGION
+    ),
+    synthesizer = cdk.DefaultStackSynthesizer(
+        qualifier = Config.CDK_QUALIFIER
+    )
+)
+feodotracker_stack.add_dependency(layers_stack)
+feodotracker_stack.add_dependency(s3_stack)
+
+firehol_stack = OsintFirehol(
+    app, 'OsintFirehol',
+    env = cdk.Environment(
+        account = os.getenv('CDK_DEFAULT_ACCOUNT'),
+        region = Config.IDP_REGION
+    ),
+    synthesizer = cdk.DefaultStackSynthesizer(
+        qualifier = Config.CDK_QUALIFIER
+    )
+)
+firehol_stack.add_dependency(layers_stack)
+firehol_stack.add_dependency(s3_stack)
+
+freeproxylist_stack = OsintFreeProxyList(
+    app, 'OsintFreeProxyList',
+    env = cdk.Environment(
+        account = os.getenv('CDK_DEFAULT_ACCOUNT'),
+        region = Config.IDP_REGION
+    ),
+    synthesizer = cdk.DefaultStackSynthesizer(
+        qualifier = Config.CDK_QUALIFIER
+    )
+)
+freeproxylist_stack.add_dependency(layers_stack)
+freeproxylist_stack.add_dependency(s3_stack)
+
+greensnow_stack = OsintGreenSnow(
+    app, 'OsintGreenSnow',
+    env = cdk.Environment(
+        account = os.getenv('CDK_DEFAULT_ACCOUNT'),
+        region = Config.IDP_REGION
+    ),
+    synthesizer = cdk.DefaultStackSynthesizer(
+        qualifier = Config.CDK_QUALIFIER
+    )
+)
+greensnow_stack.add_dependency(layers_stack)
+greensnow_stack.add_dependency(s3_stack)
+
+addresses_inversiondnsbl_stack = OsintAddressesInversionDnsbl(
+    app, 'OsintAddressesInversionDnsbl',
+    env = cdk.Environment(
+        account = os.getenv('CDK_DEFAULT_ACCOUNT'),
+        region = Config.IDP_REGION
+    ),
+    synthesizer = cdk.DefaultStackSynthesizer(
+        qualifier = Config.CDK_QUALIFIER
+    )
+)
+addresses_inversiondnsbl_stack.add_dependency(layers_stack)
+addresses_inversiondnsbl_stack.add_dependency(s3_stack)
+
+ipsum_stack = OsintIpsum(
+    app, 'OsintIpsum',
+    env = cdk.Environment(
+        account = os.getenv('CDK_DEFAULT_ACCOUNT'),
+        region = Config.IDP_REGION
+    ),
+    synthesizer = cdk.DefaultStackSynthesizer(
+        qualifier = Config.CDK_QUALIFIER
+    )
+)
+ipsum_stack.add_dependency(layers_stack)
+ipsum_stack.add_dependency(s3_stack)
+
+jamesbrine_stack = OsintJamesBrine(
+    app, 'OsintJamesBrine',
+    env = cdk.Environment(
+        account = os.getenv('CDK_DEFAULT_ACCOUNT'),
+        region = Config.IDP_REGION
+    ),
+    synthesizer = cdk.DefaultStackSynthesizer(
+        qualifier = Config.CDK_QUALIFIER
+    )
+)
+jamesbrine_stack.add_dependency(layers_stack)
+jamesbrine_stack.add_dependency(s3_stack)
+
+myipms_stack = OsintMyIpms(
+    app, 'OsintMyIpms',
+    env = cdk.Environment(
+        account = os.getenv('CDK_DEFAULT_ACCOUNT'),
+        region = Config.IDP_REGION
+    ),
+    synthesizer = cdk.DefaultStackSynthesizer(
+        qualifier = Config.CDK_QUALIFIER
+    )
+)
+myipms_stack.add_dependency(layers_stack)
+myipms_stack.add_dependency(s3_stack)
+
+nubinetwork_stack = OsintNubiNetwork(
+    app, 'OsintNubiNetwork',
+    env = cdk.Environment(
+        account = os.getenv('CDK_DEFAULT_ACCOUNT'),
+        region = Config.IDP_REGION
+    ),
+    synthesizer = cdk.DefaultStackSynthesizer(
+        qualifier = Config.CDK_QUALIFIER
+    )
+)
+nubinetwork_stack.add_dependency(layers_stack)
+nubinetwork_stack.add_dependency(s3_stack)
+
+proofpoint_stack = OsintProofPoint(
+    app, 'OsintProofPoint',
+    env = cdk.Environment(
+        account = os.getenv('CDK_DEFAULT_ACCOUNT'),
+        region = Config.IDP_REGION
+    ),
+    synthesizer = cdk.DefaultStackSynthesizer(
+        qualifier = Config.CDK_QUALIFIER
+    )
+)
+proofpoint_stack.add_dependency(layers_stack)
+proofpoint_stack.add_dependency(s3_stack)
+
+rutgers_stack = OsintRutgers(
+    app, 'OsintRutgers',
+    env = cdk.Environment(
+        account = os.getenv('CDK_DEFAULT_ACCOUNT'),
+        region = Config.IDP_REGION
+    ),
+    synthesizer = cdk.DefaultStackSynthesizer(
+        qualifier = Config.CDK_QUALIFIER
+    )
+)
+rutgers_stack.add_dependency(layers_stack)
+rutgers_stack.add_dependency(s3_stack)
+
+sansisc_stack = OsintSansIsc(
+    app, 'OsintSansIsc',
+    env = cdk.Environment(
+        account = os.getenv('CDK_DEFAULT_ACCOUNT'),
+        region = Config.IDP_REGION
+    ),
+    synthesizer = cdk.DefaultStackSynthesizer(
+        qualifier = Config.CDK_QUALIFIER
+    )
+)
+sansisc_stack.add_dependency(layers_stack)
+sansisc_stack.add_dependency(s3_stack)
+
+sblam_stack = OsintSblam(
+    app, 'OsintSblam',
+    env = cdk.Environment(
+        account = os.getenv('CDK_DEFAULT_ACCOUNT'),
+        region = Config.IDP_REGION
+    ),
+    synthesizer = cdk.DefaultStackSynthesizer(
+        qualifier = Config.CDK_QUALIFIER
+    )
+)
+sblam_stack.add_dependency(layers_stack)
+sblam_stack.add_dependency(s3_stack)
+
+stopforumspam_stack = OsintStopForumSpam(
+    app, 'OsintStopForumSpam',
+    env = cdk.Environment(
+        account = os.getenv('CDK_DEFAULT_ACCOUNT'),
+        region = Config.IDP_REGION
+    ),
+    synthesizer = cdk.DefaultStackSynthesizer(
+        qualifier = Config.CDK_QUALIFIER
+    )
+)
+stopforumspam_stack.add_dependency(layers_stack)
+stopforumspam_stack.add_dependency(s3_stack)
+
+torexit_stack = OsintTorExit(
+    app, 'OsintTorExit',
+    env = cdk.Environment(
+        account = os.getenv('CDK_DEFAULT_ACCOUNT'),
+        region = Config.IDP_REGION
+    ),
+    synthesizer = cdk.DefaultStackSynthesizer(
+        qualifier = Config.CDK_QUALIFIER
+    )
+)
+torexit_stack.add_dependency(layers_stack)
+torexit_stack.add_dependency(s3_stack)
+
+torlist_stack = OsintTorList(
+    app, 'OsintTorList',
+    env = cdk.Environment(
+        account = os.getenv('CDK_DEFAULT_ACCOUNT'),
+        region = Config.IDP_REGION
+    ),
+    synthesizer = cdk.DefaultStackSynthesizer(
+        qualifier = Config.CDK_QUALIFIER
+    )
+)
+torlist_stack.add_dependency(layers_stack)
+torlist_stack.add_dependency(s3_stack)
+
+addresses_ultimatehosts_stack = OsintAddressesUltimateHosts(
+    app, 'OsintAddressesUltimateHosts',
+    env = cdk.Environment(
+        account = os.getenv('CDK_DEFAULT_ACCOUNT'),
+        region = Config.IDP_REGION
+    ),
+    synthesizer = cdk.DefaultStackSynthesizer(
+        qualifier = Config.CDK_QUALIFIER
+    )
+)
+addresses_ultimatehosts_stack.add_dependency(layers_stack)
+addresses_ultimatehosts_stack.add_dependency(s3_stack)
+
+feedwalla_stack = OsintFeedwalla(
+    app, 'OsintFeedwalla',
+    env = cdk.Environment(
+        account = os.getenv('CDK_DEFAULT_ACCOUNT'),
+        region = Config.IDP_REGION
+    ),
+    synthesizer = cdk.DefaultStackSynthesizer(
+        qualifier = Config.CDK_QUALIFIER
+    )
+)
+feedwalla_stack.add_dependency(layers_stack)
+feedwalla_stack.add_dependency(s3_stack)
+
+datashield_stack = OsintDataShield(
+    app, 'OsintDataShield',
+    env = cdk.Environment(
+        account = os.getenv('CDK_DEFAULT_ACCOUNT'),
+        region = Config.IDP_REGION
+    ),
+    synthesizer = cdk.DefaultStackSynthesizer(
+        qualifier = Config.CDK_QUALIFIER
+    )
+)
+datashield_stack.add_dependency(layers_stack)
+datashield_stack.add_dependency(s3_stack)
 
 c2intelfeeds_stack = OsintC2IntelFeeds(
     app, 'OsintC2IntelFeeds',

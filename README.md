@@ -42,7 +42,7 @@ The HTTP API stack defines these routes:
 
 - `app.py`: CDK app entry point, stack composition and dependencies.
 - `config.py`: Central deployment and naming configuration.
-- `osint/`: CDK stack definitions for each subsystem (including source stacks in `osint/domains/`).
+- `osint/`: CDK stack definitions for each subsystem (including source stacks in `osint/addresses/` and `osint/domains/`).
 - `domains/`: Source-specific runtime feed handlers used by ingestion components.
 - Runtime Lambda code directories:
 	`action/`, `auth/`, `authorizer/`, `compile/`, `create/`, `daily/`, `digest/`, `download/`, `home/`, `insert/`, `root/`, `search/`, `sqlite/`, `tld/`, `unzip/`, `ses_email/`.
@@ -68,7 +68,7 @@ The HTTP API stack defines these routes:
 - `OsintDigest`: Aggregation + digest creation + SES email sender.
 - `OsintTld`: Scheduled IANA TLD sync into DynamoDB.
 - `OsintOidc`: GitHub OIDC federation role for CI/CD access.
-- Domain source stacks in `osint/domains/`: Source-specific feed collection components.
+- Source stacks in `osint/addresses/` and `osint/domains/`: Source-specific feed collection components.
 
 ## Prerequisites
 
@@ -200,6 +200,7 @@ python -m unittest discover -s tests -p "test_*.py"
 | 24 | torlist | [https://www.dan.me.uk](https://www.dan.me.uk) |
 | 25 | ultimatehosts | [https://github.com/Ultimate-Hosts-Blacklist/Ultimate.Hosts.Blacklist](https://github.com/Ultimate-Hosts-Blacklist/Ultimate.Hosts.Blacklist) |
 | 26 | feedwalla | [https://github.com/jblukach/feedwalla](https://github.com/jblukach/feedwalla) |
+| 27 | datashield | [https://github.com/duggytuxy/Data-Shield_IPv4_Blocklist](https://github.com/duggytuxy/Data-Shield_IPv4_Blocklist) |
 
 ## Domains
 
@@ -222,6 +223,6 @@ python -m unittest discover -s tests -p "test_*.py"
 | O | hagezi | [https://github.com/hagezi/dns-blocklists](https://github.com/hagezi/dns-blocklists) |
 | P | shadowwhisperer | [https://github.com/ShadowWhisperer/BlockLists](https://github.com/ShadowWhisperer/BlockLists) |
 | Q | stevenblack | [https://github.com/StevenBlack/hosts](https://github.com/StevenBlack/hosts) |
-
-**$** subscription  
+  
 **+** retired feed
+**$** subscription
