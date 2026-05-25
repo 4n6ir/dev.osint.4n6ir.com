@@ -170,13 +170,44 @@ python -m unittest discover -s tests -p "test_*.py"
 - SES sending identity for `hello@4n6ir.com` must be verified in the deployment region(s).
 - `domainsmonitor` secret must contain a valid API token for subscription feed ingestion.
 
+## Addresses
+
+| id | name | url |
+| :-: | :---- | :-- |
+| 1  | binarydefense | [https://binarydefense.com](https://binarydefense.com) |
+| 2  | blocklistde | [https://www.blocklist.de](https://www.blocklist.de) |
+| 3  | blocklistua | [https://blocklist.net.ua](https://blocklist.net.ua) |
+| 4  | botscout | [https://botscout.com](https://botscout.com) |
+| 5  | bruteforceblocker | [https://danger.rulez.sk](https://danger.rulez.sk) |
+| 6  | c2intelfeeds | [https://github.com/drb-ra/C2IntelFeeds](https://github.com/drb-ra/C2IntelFeeds) |
+| 7  | c2tracker | [https://github.com/montysecurity/C2-Tracker](https://github.com/montysecurity/C2-Tracker) |
+| 8  | cinsscore | [https://cinsscore.com](https://cinsscore.com) |
+| 9  | feodotracker | [https://feodotracker.abuse.ch](https://feodotracker.abuse.ch) |
+| 10 | firehol | [https://iplists.firehol.org](https://iplists.firehol.org) |
+| 11 | freeproxylist | [https://free-proxy-list.net](https://free-proxy-list.net) |
+| 12 | greensnow | [https://www.greensnow.co](https://www.greensnow.co) |
+| 13 | inversiondnsbl | [https://github.com/elliotwutingfeng/Inversion-DNSBL-Blocklists](https://github.com/elliotwutingfeng/Inversion-DNSBL-Blocklists) |
+| 14 | ipsum | [https://github.com/stamparm/ipsum](https://github.com/stamparm/ipsum) |
+| 15 | jamesbrine | [https://jamesbrine.com.au](https://jamesbrine.com.au) |
+| 16 | myipms | [https://myip.ms](https://myip.ms) |
+| 17 | nubinetwork | [https://www.nubi-network.com](https://www.nubi-network.com) |
+| 18 | proofpoint | [https://www.proofpoint.com](https://www.proofpoint.com) |
+| 19 | rutgers | [https://report.cs.rutgers.edu](https://report.cs.rutgers.edu) |
+| 20 | sansisc | [https://isc.sans.edu](https://isc.sans.edu) |
+| 21 | sblam | [https://sblam.com](https://sblam.com) |
+| 22 | stopforumspam | [https://stopforumspam.com](https://stopforumspam.com) |
+| 23 | torexit | [https://www.torproject.org](https://www.torproject.org) |
+| 24 | torlist | [https://www.dan.me.uk](https://www.dan.me.uk) |
+| 25 | ultimatehosts | [https://github.com/Ultimate-Hosts-Blacklist/Ultimate.Hosts.Blacklist](https://github.com/Ultimate-Hosts-Blacklist/Ultimate.Hosts.Blacklist) |
+| 26 | feedwalla | [https://github.com/jblukach/feedwalla](https://github.com/jblukach/feedwalla) |
+
 ## Domains
 
 | id | name | url |
 | :-: | :---- | :-- |
 | A | c2intelfeeds | [https://github.com/drb-ra/C2IntelFeeds](https://github.com/drb-ra/C2IntelFeeds) |
 | B | certpl | [https://cert.pl](https://cert.pl) |
-| C. | disposableemails | [https://github.com/disposable-email-domains/disposable-email-domains](https://github.com/disposable-email-domains/disposable-email-domains) |
+| C | disposableemails | [https://github.com/disposable-email-domains/disposable-email-domains](https://github.com/disposable-email-domains/disposable-email-domains) |
 | D | inversiondnsbl | [https://github.com/elliotwutingfeng/Inversion-DNSBL-Blocklists](https://github.com/elliotwutingfeng/Inversion-DNSBL-Blocklists) |
 | E | oisd | [https://oisd.nl](https://oisd.nl) |
 | F | openphish | [https://openphish.com](https://openphish.com) |
