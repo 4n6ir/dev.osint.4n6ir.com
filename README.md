@@ -102,7 +102,7 @@ For implementation details, see the source handlers in `domains/` and the stack 
 | 4  | botscout | [https://botscout.com](https://botscout.com) |
 | 5  | bruteforceblocker | [https://danger.rulez.sk](https://danger.rulez.sk) |
 | 6  | c2intelfeeds | [https://github.com/drb-ra/C2IntelFeeds](https://github.com/drb-ra/C2IntelFeeds) |
-| 7  | c2tracker | [https://github.com/montysecurity/C2-Tracker](https://github.com/montysecurity/C2-Tracker) |
+| 7  | c2tracker **+** | [https://github.com/montysecurity/C2-Tracker](https://github.com/montysecurity/C2-Tracker) |
 | 8  | cinsscore | [https://cinsscore.com](https://cinsscore.com) |
 | 9  | feodotracker | [https://feodotracker.abuse.ch](https://feodotracker.abuse.ch) |
 | 10 | firehol | [https://iplists.firehol.org](https://iplists.firehol.org) |
