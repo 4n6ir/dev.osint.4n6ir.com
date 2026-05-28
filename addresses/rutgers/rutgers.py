@@ -27,7 +27,13 @@ def handler(event, context):
     github_url = os.environ['GITHUB_URL']
     headers = {'User-Agent': f'OSINT ({github_url})'}
 
-    response = requests.get('https://report.cs.rutgers.edu/DROP/attackers', headers=headers, timeout=60)
+    try:
+        response = requests.get('https://report.cs.rutgers.edu/DROP/attackers', headers=headers, timeout=60)
+        response.raise_for_status()
+    except requests.RequestException as exc:
+        print(f'Failed to fetch Rutgers feed: {exc}')
+        return {'statusCode': 200, 'body': json.dumps('Completed!')}
+
     print(f'HTTP Status Code: {response.status_code}')
 
     fname = f'{year}-{month}-{day}-{hour}-{minute}-rutgers.csv'
