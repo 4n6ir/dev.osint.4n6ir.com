@@ -33,7 +33,7 @@ class OsintFirehol(Stack):
             self, 'firehol', runtime=_lambda.Runtime.PYTHON_3_13, architecture=_lambda.Architecture.ARM_64,
             code=_lambda.Code.from_asset('addresses/firehol'), handler='firehol.handler',
             environment={'S3_ADDRESSES_BUCKET': addresses_bucket_name, 'GITHUB_URL': Config.GITHUB_URL},
-            timeout=Duration.seconds(900), memory_size=512, role=role, layers=[requests],
+            timeout=Duration.seconds(900), memory_size=1024, role=role, layers=[requests],
         )
         _logs.LogGroup(self, 'logs', log_group_name='/aws/lambda/' + feed.function_name, retention=_logs.RetentionDays.ONE_WEEK)
         event = _events.Rule(self, 'event', schedule=_events.Schedule.cron(minute='0', hour='*', month='*', week_day='*', year='*'))

@@ -13,7 +13,6 @@ from osint.addresses.osint_blocklistde import OsintBlocklistDe
 from osint.addresses.osint_blocklistua import OsintBlocklistUa
 from osint.addresses.osint_botscout import OsintBotScout
 from osint.addresses.osint_bruteforceblocker import OsintBruteForceBlocker
-from osint.addresses.osint_c2tracker import OsintC2Tracker
 from osint.addresses.osint_cinsscore import OsintCinsScore
 from osint.addresses.osint_datashield import OsintDataShield
 from osint.addresses.osint_feedwalla import OsintFeedwalla
@@ -393,19 +392,6 @@ addresses_c2intelfeeds_stack = OsintAddressesC2IntelFeeds(
 )
 addresses_c2intelfeeds_stack.add_dependency(layers_stack)
 addresses_c2intelfeeds_stack.add_dependency(s3_stack)
-
-c2tracker_stack = OsintC2Tracker(
-    app, 'OsintC2Tracker',
-    env = cdk.Environment(
-        account = os.getenv('CDK_DEFAULT_ACCOUNT'),
-        region = Config.IDP_REGION
-    ),
-    synthesizer = cdk.DefaultStackSynthesizer(
-        qualifier = Config.CDK_QUALIFIER
-    )
-)
-c2tracker_stack.add_dependency(layers_stack)
-c2tracker_stack.add_dependency(s3_stack)
 
 cinsscore_stack = OsintCinsScore(
     app, 'OsintCinsScore',

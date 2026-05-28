@@ -7,18 +7,17 @@ import requests
 import tempfile
 
 
-def parse_ip(value):
+def parse_network(value):
+    value = value.strip()
     try:
-        addr = ipaddress.ip_address(value.strip())
-        return str(addr), 'IPv4' if addr.version == 4 else 'IPv6'
+        net = ipaddress.ip_network(value, strict=False)
+        addr_type = 'IPv4' if net.version == 4 else 'IPv6'
+        return str(net), addr_type
     except ValueError:
         return None, None
 
 
 def handler(event, context):
-    count = 0
-    addresses = set()
-
     year = datetime.datetime.now().strftime('%Y')
     month = datetime.datetime.now().strftime('%m')
     day = datetime.datetime.now().strftime('%d')
@@ -41,30 +40,35 @@ def handler(event, context):
 
     fname = f'{year}-{month}-{day}-{hour}-{minute}-firehol.csv'
 
+    seen = set()
+    count = 0
+
     with tempfile.TemporaryDirectory(dir='/tmp') as tmpdir:
         fpath = os.path.join(tmpdir, fname)
 
-        for feed in feeds:
-            response = requests.get(feed, headers=headers, timeout=60)
-            print(f'HTTP Status Code: {response.status_code}')
-            for line in response.text.splitlines():
-                line = line.strip()
-                if not line or line.startswith('#'):
-                    continue
-
-                address, addr_type = parse_ip(line)
-                if address is None:
-                    continue
-
-                addresses.add((address, addr_type))
-                count += 1
-
         with open(fpath, 'w', encoding='utf-8') as f:
-            for address, addr_type in sorted(addresses):
-                f.write(f"{address},{addr_type},10\n")
+            for feed in feeds:
+                response = requests.get(feed, headers=headers, timeout=60, stream=True)
+                print(f'{feed} HTTP Status Code: {response.status_code}')
+                feed_count = 0
+                for raw in response.iter_lines():
+                    line = raw.decode('utf-8', errors='replace').strip() if isinstance(raw, bytes) else raw.strip()
+                    if not line or line.startswith('#'):
+                        continue
 
-        print(f'{count} Addresses')
-        print(f'{len(addresses)} Unique')
+                    address, addr_type = parse_network(line)
+                    if address is None:
+                        continue
+
+                    if address not in seen:
+                        seen.add(address)
+                        f.write(f"{address},{addr_type},10\n")
+                        count += 1
+                        feed_count += 1
+
+                print(f'{feed} -> {feed_count} entries')
+
+        print(f'{count} Unique Addresses')
 
         s3 = boto3.resource('s3')
         s3.meta.client.upload_file(
