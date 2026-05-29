@@ -33,7 +33,7 @@ jobs:
           node-version: '22.x'
       - uses: actions/setup-python@v6
         with:
-          python-version: '3.13'
+          python-version: '3.12'
           cache: pip
       - uses: aws-actions/configure-aws-credentials@v5
         with:
